@@ -176,6 +176,113 @@ class FileBrokerTests(unittest.TestCase):
         self.assertFalse((Path(self.temp.name) / key).exists())
         with self.assertRaises(ValueError): self.broker.finish(key)
 
+    def test_drop_start_validates_coordinates_and_routes_to_xdnd_without_clipboard_pollution(self):
+        sock_dir = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(sock_dir.cleanup)
+        sock = Path(sock_dir.name) / 'files.sock'
+        server = files.FileServer(str(sock), files.Handler)
+        server.broker = self.broker
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        def post(route, payload):
+            class UnixConn(http.client.HTTPConnection):
+                def connect(self):
+                    self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    self.sock.settimeout(5)
+                    self.sock.connect(str(sock))
+            conn = UnixConn('localhost')
+            try:
+                conn.request('POST', route, json.dumps(payload).encode(), {'Content-Type': 'application/json'})
+                resp = conn.getresponse()
+                return resp.status, resp.read().decode()
+            finally:
+                conn.close()
+
+        for bad in (
+            {'kind': 'drop', 'x': -0.1, 'y': 0.5},
+            {'kind': 'drop', 'x': 0.5, 'y': 1.1},
+            {'kind': 'drop', 'x': 0.5},
+            {'kind': 'drop', 'y': 0.5},
+            {'kind': 'drop', 'x': True, 'y': 0.5},
+        ):
+            status, body = post('/start', bad)
+            self.assertEqual(status, 400, bad)
+            self.assertIn('拖入位置无效', body)
+
+        status, body = post('/start', {'kind': 'drop', 'x': 0.25, 'y': 0.75})
+        self.assertEqual(status, 200, body)
+        key = json.loads(body)['id']
+        self.assertEqual(self.broker.requests[key]['x'], 0.25)
+        self.assertEqual(self.broker.requests[key]['y'], 0.75)
+        self.broker.cancel(key)
+
+        status, body = post('/start', {'kind': 'drop'})
+        self.assertEqual(status, 200, body)
+        key = json.loads(body)['id']
+        self.assertNotIn('x', self.broker.requests[key])
+        self.assertNotIn('y', self.broker.requests[key])
+        self.broker.cancel(key)
+
+        # Portal.deliver must dispatch drop requests to drop_files (not paste_files)
+        # while keeping paste requests on paste_files.
+        dummy_portal = object.__new__(files.Portal)
+        dropped, pasted = [], []
+        with patch.object(files, 'drop_files', lambda paths, x=None, y=None: dropped.append((paths, x, y))), \
+                patch.object(files, 'paste_files', lambda paths, expected_context=None: pasted.append(paths)):
+            dummy_portal.deliver({'kind': 'drop', 'x': 0.3, 'y': 0.6}, ['/tmp/报告.md'])
+            dummy_portal.deliver({'kind': 'paste'}, ['/tmp/附件.pdf'])
+        self.assertEqual(dropped, [(['/tmp/报告.md'], 0.3, 0.6)])
+        self.assertEqual(pasted, [['/tmp/附件.pdf']])
+
+    def test_drop_files_handles_ok_fallback_and_rejection(self):
+        class FakeProc:
+            def __init__(self, out):
+                self.stdin = io.BytesIO()
+                self._r, self._w = os.pipe()
+                os.write(self._w, out)
+                os.close(self._w)
+                self.stdout = os.fdopen(self._r, 'rb')
+                self.terminated = False
+
+            def wait(self, timeout=None):
+                return 0
+
+            def terminate(self):
+                self.terminated = True
+
+            def kill(self):
+                self.terminated = True
+
+        # 1. XDND accepted -> succeeds without falling back to CLIPBOARD paste.
+        pasted = []
+        with patch.object(files.subprocess, 'Popen', lambda *a, **kw: FakeProc(b'ok\n')), \
+                patch.object(files, 'paste_files', lambda paths: pasted.append(paths)):
+            files.drop_files(['/tmp/定位不对.md'], 0.4, 0.6)
+        self.assertEqual(pasted, [])
+
+        # 2. No XdndAware window on display -> falls back to paste_files.
+        with patch.object(files.subprocess, 'Popen', lambda *a, **kw: FakeProc(b'fallback\n')), \
+                patch.object(files, 'paste_files', lambda paths: pasted.append(paths)):
+            files.drop_files(['/tmp/定位不对.md'], 0.4, 0.6)
+        self.assertEqual(pasted, [['/tmp/定位不对.md']])
+
+        # 3. XdndAware target explicitly rejected drop -> raises error, does NOT fall back to CLIPBOARD.
+        pasted.clear()
+        with patch.object(files.subprocess, 'Popen', lambda *a, **kw: FakeProc(b'')), \
+                patch.object(files, 'paste_files', lambda paths: pasted.append(paths)):
+            with self.assertRaisesRegex(ValueError, '目标没有接收文件'):
+                files.drop_files(['/tmp/定位不对.md'], 0.4, 0.6)
+        self.assertEqual(pasted, [])
+
+    def test_xdnd_uri_payloads_encode_unicode_and_special_characters(self):
+        path = '/tmp/20261220收录_碧树西风付费文_定位不对，努力白费 #1+%.md'
+        uri_list, gnome = files.xdnd_uri_payloads([path])
+        uri = Path(path).as_uri().encode('utf-8')
+        self.assertEqual(uri_list, uri + b'\r\n')
+        self.assertEqual(gnome, b'copy\n' + uri)
+
     def test_failed_delivery_cleans_batch(self):
         key = self.broker.start('drop')['id']
         self.broker.receive(key, 'video.mp4', [b'content'])

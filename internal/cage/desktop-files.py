@@ -4,6 +4,7 @@ import ctypes as C
 from ctypes.util import find_library
 from http.server import BaseHTTPRequestHandler
 import json
+import math
 import os
 from pathlib import Path
 try:
@@ -343,7 +344,16 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError('文件请求过大')
                 value = json.loads(data or b'{}')
                 if route.path == '/start':
-                    result = broker.start(value.get('kind', 'paste'))
+                    extra = {}
+                    if value.get('x') is not None or value.get('y') is not None:
+                        x, y = value.get('x'), value.get('y')
+                        if (isinstance(x, bool) or isinstance(y, bool)
+                                or not isinstance(x, (int, float)) or not isinstance(y, (int, float))
+                                or not math.isfinite(x) or not math.isfinite(y)
+                                or not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0)):
+                            raise ValueError('拖入位置无效')
+                        extra.update(x=float(x), y=float(y))
+                    result = broker.start(value.get('kind', 'paste'), **extra)
                 elif route.path == '/appearance' and getattr(self.server, 'portal', None):
                     result = self.server.portal.set_appearance(value.get('variant', ''))
                 elif route.path == '/finish':
@@ -659,6 +669,9 @@ class Portal:
             self.unregister(self.connection, object_id)
 
     def deliver(self, request, paths):
+        if request['kind'] == 'drop':
+            drop_files(paths, request.get('x'), request.get('y'))
+            return
         if request['kind'] not in ('chooser', 'save', 'open'):
             paste_files(paths)
             return
@@ -674,6 +687,388 @@ class Portal:
 
     def run(self):
         bind(self.glib, 'g_main_loop_run', None, C.c_void_p)(self.loop)
+
+
+def xdnd_uri_payloads(paths):
+    uris = [Path(path).as_uri() for path in paths]
+    return (
+        ('\r\n'.join(uris) + '\r\n').encode('utf-8'),
+        ('copy\n' + '\n'.join(uris)).encode('utf-8'),
+    )
+
+
+def drop_files(paths, x=None, y=None):
+    process = subprocess.Popen([sys.executable, __file__, '--xdnd-drop'], stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    payload = {'paths': list(paths)}
+    if x is not None and y is not None:
+        payload['x'] = float(x)
+        payload['y'] = float(y)
+    process.stdin.write(json.dumps(payload).encode())
+    process.stdin.close()
+    line = b''
+    try:
+        ready, _, _ = select.select([process.stdout], [], [], 10)
+        if ready:
+            line = process.stdout.readline()
+    finally:
+        process.stdout.close()
+    if line == b'ok\n':
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+        return
+    if line == b'fallback\n':
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+        paste_files(paths)
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        process.kill()
+    raise ValueError('目标没有接收文件，请点击支持附件的输入框后重试')
+
+
+def xdnd_drop(paths, x=None, y=None):
+    """Deliver dropped files to the XdndAware X11 window at normalized (x, y)
+    without writing to CLIPBOARD (which would round-trip via shared-clipboard)."""
+    x11 = C.CDLL('libX11.so.6')
+    p = C.c_void_p
+    ul = C.c_ulong
+    x11.XOpenDisplay.restype, x11.XOpenDisplay.argtypes = p, [C.c_char_p]
+    x11.XCloseDisplay.restype, x11.XCloseDisplay.argtypes = C.c_int, [p]
+    x11.XDefaultRootWindow.restype, x11.XDefaultRootWindow.argtypes = ul, [p]
+    x11.XInternAtom.restype, x11.XInternAtom.argtypes = ul, [p, C.c_char_p, C.c_int]
+    x11.XCreateSimpleWindow.restype, x11.XCreateSimpleWindow.argtypes = ul, [p, ul, C.c_int, C.c_int, C.c_uint, C.c_uint, C.c_uint, ul, ul]
+    x11.XDestroyWindow.restype, x11.XDestroyWindow.argtypes = C.c_int, [p, ul]
+    x11.XSelectInput.restype, x11.XSelectInput.argtypes = C.c_int, [p, ul, C.c_long]
+    x11.XSetSelectionOwner.restype, x11.XSetSelectionOwner.argtypes = C.c_int, [p, ul, ul, ul]
+    x11.XGetSelectionOwner.restype, x11.XGetSelectionOwner.argtypes = ul, [p, ul]
+    x11.XSendEvent.restype, x11.XSendEvent.argtypes = C.c_int, [p, ul, C.c_int, C.c_long, p]
+    x11.XChangeProperty.restype, x11.XChangeProperty.argtypes = C.c_int, [p, ul, ul, ul, C.c_int, C.c_int, p, C.c_int]
+    x11.XGetWindowProperty.restype, x11.XGetWindowProperty.argtypes = (
+        C.c_int, [p, ul, ul, C.c_long, C.c_long, C.c_int, ul, C.POINTER(ul), C.POINTER(C.c_int), C.POINTER(ul), C.POINTER(ul), C.POINTER(p)]
+    )
+    x11.XQueryTree.restype, x11.XQueryTree.argtypes = C.c_int, [p, ul, C.POINTER(ul), C.POINTER(ul), C.POINTER(C.POINTER(ul)), C.POINTER(C.c_uint)]
+    x11.XTranslateCoordinates.restype, x11.XTranslateCoordinates.argtypes = C.c_int, [p, ul, ul, C.c_int, C.c_int, C.POINTER(C.c_int), C.POINTER(C.c_int), C.POINTER(ul)]
+    x11.XFree.restype, x11.XFree.argtypes = C.c_int, [p]
+    x11.XFlush.restype, x11.XFlush.argtypes = C.c_int, [p]
+    x11.XPending.restype, x11.XPending.argtypes = C.c_int, [p]
+    x11.XNextEvent.restype, x11.XNextEvent.argtypes = C.c_int, [p, p]
+    x11.XConnectionNumber.restype, x11.XConnectionNumber.argtypes = C.c_int, [p]
+
+    error_handler_type = C.CFUNCTYPE(C.c_int, p, p)
+    x11.XSetErrorHandler.restype, x11.XSetErrorHandler.argtypes = p, [error_handler_type]
+    ignore_errors = error_handler_type(lambda _dpy, _err: 0)
+    x11.XSetErrorHandler(ignore_errors)
+
+    class XWindowAttributes(C.Structure):
+        _fields_ = [
+            ('x', C.c_int), ('y', C.c_int), ('width', C.c_int), ('height', C.c_int),
+            ('border_width', C.c_int), ('depth', C.c_int), ('visual', p), ('root', ul),
+            ('c_class', C.c_int), ('bit_gravity', C.c_int), ('win_gravity', C.c_int),
+            ('backing_store', C.c_int), ('backing_planes', ul), ('backing_pixel', ul),
+            ('save_under', C.c_int), ('colormap', ul), ('map_installed', C.c_int),
+            ('map_state', C.c_int), ('all_event_masks', C.c_long), ('your_event_mask', C.c_long),
+            ('do_not_propagate_mask', C.c_long), ('override_redirect', C.c_int), ('screen', p),
+        ]
+
+    class XPropertyEvent(C.Structure):
+        _fields_ = [
+            ('type', C.c_int), ('serial', ul), ('send_event', C.c_int), ('display', p),
+            ('window', ul), ('atom', ul), ('time', ul), ('state', C.c_int),
+        ]
+
+    class XClientMessageEvent(C.Structure):
+        _fields_ = [
+            ('type', C.c_int), ('serial', ul), ('send_event', C.c_int), ('display', p),
+            ('window', ul), ('message_type', ul), ('format', C.c_int), ('l', C.c_long * 5),
+        ]
+
+    class XSelectionRequestEvent(C.Structure):
+        _fields_ = [
+            ('type', C.c_int), ('serial', ul), ('send_event', C.c_int), ('display', p),
+            ('owner', ul), ('requestor', ul), ('selection', ul), ('target', ul),
+            ('property', ul), ('time', ul),
+        ]
+
+    class XSelectionEvent(C.Structure):
+        _fields_ = [
+            ('type', C.c_int), ('serial', ul), ('send_event', C.c_int), ('display', p),
+            ('requestor', ul), ('selection', ul), ('target', ul), ('property', ul), ('time', ul),
+        ]
+
+    class XEvent(C.Union):
+        _fields_ = [
+            ('type', C.c_int), ('xproperty', XPropertyEvent), ('xclient', XClientMessageEvent),
+            ('xselectionrequest', XSelectionRequestEvent), ('xselection', XSelectionEvent),
+            ('pad', C.c_long * 24),
+        ]
+
+    x11.XGetWindowAttributes.restype, x11.XGetWindowAttributes.argtypes = C.c_int, [p, ul, C.POINTER(XWindowAttributes)]
+
+    dpy = x11.XOpenDisplay(None)
+    if not dpy:
+        raise RuntimeError('display unavailable')
+    src = 0
+    try:
+        root = x11.XDefaultRootWindow(dpy)
+        root_attr = XWindowAttributes()
+        if not x11.XGetWindowAttributes(dpy, root, C.byref(root_attr)) or root_attr.width <= 0 or root_attr.height <= 0:
+            raise RuntimeError('display unavailable')
+        fx = 0.5 if x is None else max(0.0, min(1.0, float(x)))
+        fy = 0.5 if y is None else max(0.0, min(1.0, float(y)))
+        px = max(0, min(root_attr.width - 1, int(round(fx * (root_attr.width - 1)))))
+        py = max(0, min(root_attr.height - 1, int(round(fy * (root_attr.height - 1)))))
+
+        atom = lambda name: x11.XInternAtom(dpy, name, 0)
+        xdnd_aware = atom(b'XdndAware')
+        xdnd_proxy = atom(b'XdndProxy')
+        xdnd_enter = atom(b'XdndEnter')
+        xdnd_position = atom(b'XdndPosition')
+        xdnd_status = atom(b'XdndStatus')
+        xdnd_leave = atom(b'XdndLeave')
+        xdnd_drop_msg = atom(b'XdndDrop')
+        xdnd_finished = atom(b'XdndFinished')
+        xdnd_selection = atom(b'XdndSelection')
+        xdnd_action_copy = atom(b'XdndActionCopy')
+        uri_list_atom = atom(b'text/uri-list')
+        gnome_atom = atom(b'x-special/gnome-copied-files')
+        targets_atom = atom(b'TARGETS')
+        net_active_window = atom(b'_NET_ACTIVE_WINDOW')
+        xa_atom, xa_window, xa_string = 4, 33, 31
+
+        def prop_ulong(win, prop, req_type=0):
+            actual_type, actual_fmt, nitems, bytes_after = ul(0), C.c_int(0), ul(0), ul(0)
+            data = p(None)
+            ok = x11.XGetWindowProperty(
+                dpy, win, prop, 0, 1, 0, req_type,
+                C.byref(actual_type), C.byref(actual_fmt), C.byref(nitems), C.byref(bytes_after), C.byref(data),
+            )
+            if ok != 0 or not data.value:
+                return 0
+            try:
+                if actual_fmt.value == 32 and nitems.value >= 1:
+                    return int(C.cast(data, C.POINTER(ul)).contents.value)
+                return 0
+            finally:
+                x11.XFree(data)
+
+        def aware_target(win):
+            proxy = prop_ulong(win, xdnd_proxy, xa_window)
+            if proxy and prop_ulong(proxy, xdnd_proxy, xa_window) == proxy:
+                version = prop_ulong(proxy, xdnd_aware, xa_atom)
+                if version >= 3:
+                    return proxy, version
+            version = prop_ulong(win, xdnd_aware, xa_atom)
+            if version >= 3:
+                return win, version
+            return 0, 0
+
+        def window_rect(win):
+            attr = XWindowAttributes()
+            if not x11.XGetWindowAttributes(dpy, win, C.byref(attr)) or attr.map_state != 2:
+                return None
+            if attr.width <= 0 or attr.height <= 0:
+                return None
+            rx, ry, child = C.c_int(0), C.c_int(0), ul(0)
+            if not x11.XTranslateCoordinates(dpy, win, root, 0, 0, C.byref(rx), C.byref(ry), C.byref(child)):
+                return None
+            return rx.value, ry.value, attr.width, attr.height
+
+        def find_target(parent, lx, ly, depth=0):
+            if depth > 12:
+                return None
+            qroot, qparent, children, nchildren = ul(0), ul(0), C.POINTER(ul)(), C.c_uint(0)
+            if not x11.XQueryTree(dpy, parent, C.byref(qroot), C.byref(qparent), C.byref(children), C.byref(nchildren)):
+                return None
+            try:
+                for index in range(nchildren.value - 1, -1, -1):
+                    child = int(children[index])
+                    if child == src:
+                        continue
+                    attr = XWindowAttributes()
+                    if not x11.XGetWindowAttributes(dpy, child, C.byref(attr)) or attr.map_state != 2:
+                        continue
+                    total_w = attr.width + 2 * attr.border_width
+                    total_h = attr.height + 2 * attr.border_width
+                    if not (attr.x <= lx < attr.x + total_w and attr.y <= ly < attr.y + total_h):
+                        continue
+                    inner_x = lx - attr.x - attr.border_width
+                    inner_y = ly - attr.y - attr.border_width
+                    deeper = find_target(child, inner_x, inner_y, depth + 1)
+                    if deeper is not None:
+                        return deeper
+                    dest, version = aware_target(child)
+                    if dest:
+                        return dest, version, window_rect(child)
+            finally:
+                if children:
+                    x11.XFree(children)
+            return None
+
+        src = x11.XCreateSimpleWindow(dpy, root, -10, -10, 1, 1, 0, 0, 0)
+        x11.XSelectInput(dpy, src, 1 << 22)  # PropertyChangeMask
+
+        found = find_target(root, px, py)
+        if found is None:
+            active = prop_ulong(root, net_active_window, xa_window)
+            if active:
+                dest, version = aware_target(active)
+                rect = window_rect(active) if dest else None
+                if dest and rect:
+                    rx, ry, rw, rh = rect
+                    px = max(rx, min(rx + rw - 1, px))
+                    py = max(ry, min(ry + rh - 1, py))
+                    found = (dest, version, rect)
+        if found is None:
+            print('fallback', flush=True)
+            return
+
+        target, target_version, target_rect = found
+        version = min(5, int(target_version))
+        uri_payload, gnome_payload = xdnd_uri_payloads(paths)
+        uri_buf = C.create_string_buffer(uri_payload)
+        gnome_buf = C.create_string_buffer(gnome_payload)
+        targets_buf = (ul * 3)(targets_atom, uri_list_atom, gnome_atom)
+
+        # Obtain an X11 server timestamp via PropertyNotify so XSetSelectionOwner
+        # and XdndDrop use a real timestamp instead of CurrentTime (0).
+        x11.XChangeProperty(dpy, src, xdnd_selection, xa_string, 8, 2, C.create_string_buffer(b''), 0)
+        x11.XFlush(dpy)
+        timestamp = 0
+        fd = x11.XConnectionNumber(dpy)
+        ts_deadline = time.monotonic() + 1.0
+        while time.monotonic() < ts_deadline:
+            while x11.XPending(dpy):
+                ev = XEvent()
+                x11.XNextEvent(dpy, C.byref(ev))
+                if ev.type == 28 and ev.xproperty.window == src:  # PropertyNotify
+                    timestamp = int(ev.xproperty.time)
+                    break
+            if timestamp:
+                break
+            select.select([fd], [], [], 0.02)
+
+        x11.XSetSelectionOwner(dpy, xdnd_selection, src, timestamp)
+        x11.XFlush(dpy)
+        if int(x11.XGetSelectionOwner(dpy, xdnd_selection)) != int(src):
+            raise RuntimeError('unable to own XdndSelection')
+
+        def send_client(msg_type, d0, d1, d2, d3, d4):
+            ev = XEvent()
+            ev.xclient.type = 33
+            ev.xclient.display = dpy
+            ev.xclient.window = target
+            ev.xclient.message_type = msg_type
+            ev.xclient.format = 32
+            for index, val in enumerate((d0, d1, d2, d3, d4)):
+                ev.xclient.l[index] = val
+            x11.XSendEvent(dpy, target, 0, 0, C.byref(ev))
+            x11.XFlush(dpy)
+
+        def answer_selection(req):
+            if int(req.selection) != int(xdnd_selection):
+                return False
+            prop = req.property or req.target
+            notify = XEvent()
+            notify.xselection.type = 31
+            notify.xselection.display = dpy
+            notify.xselection.requestor = req.requestor
+            notify.xselection.selection = req.selection
+            notify.xselection.target = req.target
+            notify.xselection.time = req.time
+            served = False
+            if int(req.target) == int(uri_list_atom):
+                x11.XChangeProperty(dpy, req.requestor, prop, uri_list_atom, 8, 0, uri_buf, len(uri_payload))
+                notify.xselection.property = prop
+                served = True
+            elif int(req.target) == int(gnome_atom):
+                x11.XChangeProperty(dpy, req.requestor, prop, gnome_atom, 8, 0, gnome_buf, len(gnome_payload))
+                notify.xselection.property = prop
+                served = True
+            elif int(req.target) == int(targets_atom):
+                x11.XChangeProperty(dpy, req.requestor, prop, xa_atom, 32, 0, targets_buf, 3)
+                notify.xselection.property = prop
+            else:
+                notify.xselection.property = 0
+            x11.XSendEvent(dpy, req.requestor, 0, 0, C.byref(notify))
+            x11.XFlush(dpy)
+            return served
+
+        def next_event(wait_seconds):
+            if not x11.XPending(dpy):
+                ready, _, _ = select.select([fd], [], [], max(0.0, wait_seconds))
+                if not ready or not x11.XPending(dpy):
+                    return None
+            ev = XEvent()
+            x11.XNextEvent(dpy, C.byref(ev))
+            return ev
+
+        send_client(xdnd_enter, src, version << 24, uri_list_atom, gnome_atom, 0)
+
+        # Chromium/Electron fetches text/uri-list asynchronously on the first
+        # XdndPosition and may reply XdndStatus(accepted=False) before Blink
+        # finishes dragover. Retry XdndPosition briefly after fulfilling the
+        # selection request so the target can report acceptance.
+        accepted = False
+        selection_served = False
+        alt_px = px + 1 if (not target_rect or px + 1 < target_rect[0] + target_rect[2]) else max(0, px - 1)
+        probes = [px, alt_px, px, alt_px, px]
+        for attempt, probe_x in enumerate(probes):
+            send_client(xdnd_position, src, 0, ((probe_x & 0xFFFF) << 16) | (py & 0xFFFF), timestamp, xdnd_action_copy)
+            got_status = False
+            step_deadline = time.monotonic() + (0.6 if attempt == 0 else 0.3)
+            while time.monotonic() < step_deadline:
+                ev = next_event(step_deadline - time.monotonic())
+                if ev is None:
+                    break
+                if ev.type == 30:  # SelectionRequest
+                    if answer_selection(ev.xselectionrequest):
+                        selection_served = True
+                elif ev.type == 33 and int(ev.xclient.message_type) == int(xdnd_status):
+                    got_status = True
+                    if ev.xclient.l[1] & 1:
+                        accepted = True
+                        break
+                    if selection_served:
+                        break
+            if accepted:
+                break
+            if not got_status and not selection_served and attempt >= 1:
+                break
+            time.sleep(0.06)
+
+        if not accepted:
+            send_client(xdnd_leave, src, 0, 0, 0, 0)
+            return
+
+        send_client(xdnd_drop_msg, src, 0, timestamp, 0, 0)
+        drop_served = False
+        finished_ok = None
+        finish_deadline = time.monotonic() + 5.0
+        while time.monotonic() < finish_deadline:
+            ev = next_event(finish_deadline - time.monotonic())
+            if ev is None:
+                break
+            if ev.type == 30:
+                if answer_selection(ev.xselectionrequest):
+                    selection_served = True
+                    drop_served = True
+            elif ev.type == 33 and int(ev.xclient.message_type) == int(xdnd_finished):
+                finished_ok = bool(ev.xclient.l[1] & 1) if version >= 5 else True
+                break
+        if finished_ok is True or (finished_ok is None and (selection_served or drop_served)):
+            print('ok', flush=True)
+    finally:
+        if src:
+            x11.XDestroyWindow(dpy, src)
+        x11.XCloseDisplay(dpy)
 
 
 def paste_files(paths, expected_context=None):
@@ -805,6 +1200,10 @@ def main():
         except BaseException:
             broker.cancel(key)
             raise
+        return
+    if sys.argv[1:] == ['--xdnd-drop']:
+        value = json.load(sys.stdin)
+        xdnd_drop(value['paths'], value.get('x'), value.get('y'))
         return
     if sys.argv[1:] == ['--clipboard']:
         value = json.load(sys.stdin)

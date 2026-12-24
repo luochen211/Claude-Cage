@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -442,16 +443,16 @@ func projectReadCommand(path string, limit time.Duration) string {
 
 func (s *Server) fileInputAction(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Target    string  `json:"target"`
-		ID        string  `json:"id"`
-		Desktop   string  `json:"desktop,omitempty"`
-		Kind      string  `json:"kind"`
-		X         float64 `json:"x"`
-		Y         float64 `json:"y"`
-		Surface   string  `json:"surface,omitempty"`
-		Workspace string  `json:"workspace"`
-		Window    uint32  `json:"window,omitempty"`
-		PID       int32   `json:"pid,omitempty"`
+		Target    string   `json:"target"`
+		ID        string   `json:"id"`
+		Desktop   string   `json:"desktop,omitempty"`
+		Kind      string   `json:"kind"`
+		X         *float64 `json:"x,omitempty"`
+		Y         *float64 `json:"y,omitempty"`
+		Surface   string   `json:"surface,omitempty"`
+		Workspace string   `json:"workspace"`
+		Window    uint32   `json:"window,omitempty"`
+		PID       int32    `json:"pid,omitempty"`
 	}
 	if !readJSON(w, r, &input) {
 		return
@@ -476,6 +477,15 @@ func (s *Server) fileInputAction(w http.ResponseWriter, r *http.Request) {
 	if action == "start" && input.Kind != "drop" && input.Kind != "paste" {
 		http.Error(w, "文件传递方式无效", 400)
 		return
+	}
+	if action == "start" && input.Kind == "drop" && (input.X != nil || input.Y != nil) {
+		if input.X == nil || input.Y == nil ||
+			math.IsNaN(*input.X) || math.IsInf(*input.X, 0) ||
+			math.IsNaN(*input.Y) || math.IsInf(*input.Y, 0) ||
+			*input.X < 0 || *input.X > 1 || *input.Y < 0 || *input.Y > 1 {
+			http.Error(w, "拖入位置无效", 400)
+			return
+		}
 	}
 	if (action == "directory" || action == "download-retry") && input.Target != "desktop" {
 		http.Error(w, "文件夹目标无效", 400)
