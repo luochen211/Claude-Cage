@@ -142,6 +142,42 @@ func TestFileInputTerminalRequiresOriginalLiveSession(t *testing.T) {
 	}
 }
 
+func TestFileInputDesktopDropForwardsCoordinatesAndRejectsInvalid(t *testing.T) {
+	s := testServer(t)
+	s.ready = true
+	for _, body := range []string{
+		`{"target":"desktop","kind":"drop","x":-0.1,"y":0.5}`,
+		`{"target":"desktop","kind":"drop","x":0.5,"y":1.2}`,
+		`{"target":"desktop","kind":"drop","x":0.5}`,
+		`{"target":"desktop","kind":"drop","y":0.5}`,
+		`{"target":"browser","id":"chromium-tab","kind":"drop","x":1.5,"y":0.5}`,
+	} {
+		w := request(s, "POST", "/api/input/files/start", s.origin, body, true)
+		if w.Code != 400 || !strings.Contains(w.Body.String(), "拖入位置无效") {
+			t.Fatalf("expected 400 for %s, got %d %q", body, w.Code, w.Body.String())
+		}
+	}
+
+	var forwarded map[string]any
+	s.browserControl = browserClientForTest(t, s, browserTransport(func(r *http.Request) (*http.Response, error) {
+		if err := json.NewDecoder(r.Body).Decode(&forwarded); err != nil {
+			t.Fatal(err)
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":"` + testBrowserFileID + `"}`))}, nil
+	}))
+	s.credentials.Token = "guest-token"
+	w := request(s, "POST", "/api/input/files/start", s.origin, `{"target":"browser","id":"chromium-tab","kind":"paste"}`, true)
+	if w.Code != 200 {
+		t.Fatalf("paste start failed: %d %s", w.Code, w.Body.String())
+	}
+	if _, hasX := forwarded["x"]; hasX {
+		t.Fatalf("omitted x became %v", forwarded["x"])
+	}
+	if _, hasY := forwarded["y"]; hasY {
+		t.Fatalf("omitted y became %v", forwarded["y"])
+	}
+}
+
 func TestDesktopDirectorySelectionRequiresAuthorizedProject(t *testing.T) {
 	s := testServer(t)
 	s.ready = true
