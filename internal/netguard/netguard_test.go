@@ -203,9 +203,8 @@ func TestOwnAddress(t *testing.T) {
 	addrs, _ := net.InterfaceAddrs()
 	p := &Policy{}
 	for _, a := range addrs {
-		if n, ok := a.(*net.IPNet); ok {
-			ip, _ := netip.AddrFromSlice(n.IP)
-			if p.Allows("tcp", netip.AddrPortFrom(ip.Unmap(), 80)) {
+		if ip, ok := interfaceAddrIP(a); ok {
+			if p.Allows("tcp", netip.AddrPortFrom(ip, 80)) {
 				t.Errorf("own address %s reachable", ip)
 			}
 		}
@@ -236,5 +235,49 @@ func TestHostAddressDiscoveryFollowsChangesAndFailsClosed(t *testing.T) {
 	addrs, err = []net.Addr{&net.IPNet{IP: net.ParseIP("127.0.0.1")}}, nil
 	if !p.allows("tcp", dst, discover) {
 		t.Fatal("did not recover after address removal and successful discovery")
+	}
+}
+
+func TestOffHostHandlesIPAddr(t *testing.T) {
+	p := &Policy{}
+	hostAnycastV4 := ap("93.184.216.34:443")
+	hostAnycastV6 := ap("[2606:4700::1]:443")
+	publicV4 := ap("1.1.1.1:443")
+	publicV6 := ap("[2606:4700::1111]:443")
+
+	discover := func() ([]net.Addr, error) {
+		return []net.Addr{
+			&net.IPNet{IP: net.ParseIP("127.0.0.1"), Mask: net.CIDRMask(8, 32)},
+			&net.IPAddr{IP: net.ParseIP(hostAnycastV4.Addr().String())},
+			&net.IPAddr{IP: net.ParseIP(hostAnycastV6.Addr().String()), Zone: "eth0"},
+		}, nil
+	}
+
+	if !p.allows("tcp", publicV4, discover) {
+		t.Fatalf("refused public IPv4 destination when interface list includes *net.IPAddr")
+	}
+	if !p.allows("tcp", publicV6, discover) {
+		t.Fatalf("refused public IPv6 destination when interface list includes *net.IPAddr")
+	}
+	if p.allows("tcp", hostAnycastV4, discover) {
+		t.Fatalf("allowed host IPv4 *net.IPAddr address")
+	}
+	if p.allows("tcp", ap("[::ffff:93.184.216.34]:443"), discover) {
+		t.Fatalf("allowed IPv4-mapped form of host *net.IPAddr address")
+	}
+	if p.allows("tcp", hostAnycastV6, discover) {
+		t.Fatalf("allowed host IPv6 *net.IPAddr address")
+	}
+
+	for name, badAddrs := range map[string][]net.Addr{
+		"nil addr":         {&net.IPNet{IP: net.ParseIP("127.0.0.1")}, nil},
+		"nil IPAddr":       {&net.IPNet{IP: net.ParseIP("127.0.0.1")}, (*net.IPAddr)(nil)},
+		"empty IPAddr":     {&net.IPNet{IP: net.ParseIP("127.0.0.1")}, &net.IPAddr{}},
+		"nil IPNet":        {&net.IPNet{IP: net.ParseIP("127.0.0.1")}, (*net.IPNet)(nil)},
+		"unknown net.Addr": {&net.IPNet{IP: net.ParseIP("127.0.0.1")}, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 80}},
+	} {
+		if p.allows("tcp", publicV4, func() ([]net.Addr, error) { return badAddrs, nil }) {
+			t.Fatalf("%s: expected fail-closed", name)
+		}
 	}
 }
