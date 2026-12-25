@@ -7,6 +7,78 @@ missing_tool() {
 for app in Xtigervnc openbox; do
   command -v "$app" >/dev/null || missing_tool "$app"
 done
+# Prefer Liberation over DejaVu for generic Latin families and strip default
+# Emoji_Presentation code points from DejaVu's scan charset so Noto Color Emoji
+# renders color emoji instead of monochrome DejaVu outline glyphs, while keeping
+# CJK locale defaults and ASCII digits/symbols intact.
+cage_emoji_conf=$(mktemp)
+cat >"$cage_emoji_conf" <<'FONTCONFIG'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <alias>
+    <family>sans-serif</family>
+    <prefer><family>Liberation Sans</family></prefer>
+  </alias>
+  <alias>
+    <family>serif</family>
+    <prefer><family>Liberation Serif</family></prefer>
+  </alias>
+  <alias>
+    <family>monospace</family>
+    <prefer><family>Liberation Mono</family></prefer>
+  </alias>
+  <alias>
+    <family>system-ui</family>
+    <prefer><family>Liberation Sans</family></prefer>
+  </alias>
+  <match target="scan">
+    <test name="family" compare="contains"><string>DejaVu</string></test>
+    <edit name="charset" mode="assign">
+      <minus>
+        <name>charset</name>
+        <charset>
+          <int>0x2614</int>
+          <int>0x2615</int>
+          <range><int>0x2648</int><int>0x2653</int></range>
+          <int>0x267F</int>
+          <int>0x2693</int>
+          <int>0x26A1</int>
+          <range><int>0x26AA</int><int>0x26AB</int></range>
+          <int>0x26BD</int>
+          <int>0x26BE</int>
+          <range><int>0x26C4</int><int>0x26C5</int></range>
+          <int>0x26CE</int>
+          <int>0x26D4</int>
+          <int>0x26EA</int>
+          <range><int>0x26F2</int><int>0x26F3</int></range>
+          <int>0x26F5</int>
+          <int>0x26FA</int>
+          <int>0x26FD</int>
+          <int>0x2705</int>
+          <range><int>0x270A</int><int>0x270B</int></range>
+          <int>0x2728</int>
+          <int>0x274C</int>
+          <int>0x274E</int>
+          <range><int>0x2753</int><int>0x2755</int></range>
+          <int>0x2757</int>
+          <range><int>0x2795</int><int>0x2797</int></range>
+          <int>0x27B0</int>
+          <int>0x27BF</int>
+          <range><int>0x1F000</int><int>0x1FAFF</int></range>
+        </charset>
+      </minus>
+    </edit>
+  </match>
+</fontconfig>
+FONTCONFIG
+if ! cmp -s "$cage_emoji_conf" /etc/fonts/conf.d/55-cage-color-emoji.conf 2>/dev/null; then
+  sudo install -m 0644 "$cage_emoji_conf" /etc/fonts/conf.d/55-cage-color-emoji.conf
+  if command -v fc-cache >/dev/null && [ -d /usr/share/fonts/truetype/dejavu ]; then
+    sudo fc-cache -f /usr/share/fonts/truetype/dejavu
+  fi
+fi
+rm -f "$cage_emoji_conf"
 # English text keeps its requested fonts. For missing Han glyphs, prefer the
 # Simplified Chinese face of the installed Noto collection.
 sudo tee /etc/fonts/conf.d/71-english-cjk-fallback.conf >/dev/null <<'FONTCONFIG'
