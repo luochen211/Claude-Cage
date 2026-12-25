@@ -105,6 +105,9 @@ func ValidateManifest(m ServerManifest) error {
 	return nil
 }
 
+// agentListTimeout bounds the initial SSH agent key-listing exchange.
+var agentListTimeout = 15 * time.Second
+
 func authentication(ctx context.Context, p HostProfile, secrets ConnectSecrets) (ssh.AuthMethod, func(), error) {
 	if p.Auth.Kind == "agent" {
 		conn, err := dialAgent(ctx, p.Auth.AgentSocket)
@@ -118,7 +121,7 @@ func authentication(ctx context.Context, p HostProfile, secrets ConnectSecrets) 
 			}
 			return nil, nil, failure("agent_unavailable", "无法连接本机 SSH agent，请启动 agent 或选择密钥文件")
 		}
-		_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+		_ = conn.SetDeadline(time.Now().Add(agentListTimeout))
 		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 		signers, err := agent.NewClient(conn).Signers()
 		if err != nil {
@@ -136,6 +139,10 @@ func authentication(ctx context.Context, p HostProfile, secrets ConnectSecrets) 
 			}
 			return nil, nil, failure("agent_empty", "指定的 SSH agent 中没有可用密钥")
 		}
+		// Clear the key-listing deadline before returning signers; later TCP
+		// dialing, SSH handshake, and interactive agent signing (such as
+		// 1Password or hardware-key approval) are bounded by ctx instead.
+		_ = conn.SetDeadline(time.Time{})
 		return ssh.PublicKeys(signers...), func() { stop(); conn.Close() }, nil
 	}
 	if err := host.CheckPrivateFile(p.Auth.IdentityFile); err != nil {

@@ -1,6 +1,7 @@
 package remotehost
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -32,6 +33,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 )
 
 type sshFixture struct {
@@ -728,5 +730,159 @@ func TestMacEntryFindsUserAppAndHonorsExplicitPath(t *testing.T) {
 		if err != nil || string(out) != exe+"\n"+p.ConfigPath+"\nserver-entry\n--json\n" {
 			t.Fatalf("Mac entry: %q, %v", out, err)
 		}
+	}
+}
+
+func TestAgentAuthenticationClearsListingDeadlineBeforeSigning(t *testing.T) {
+	previous := agentListTimeout
+	agentListTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { agentListTimeout = previous })
+
+	_, clientPrivate, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientSigner, err := ssh.NewSignerFromKey(clientPrivate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyring := agent.NewKeyring()
+	if err := keyring.Add(agent.AddedKey{PrivateKey: clientPrivate}); err != nil {
+		t.Fatal(err)
+	}
+	agentPath, agentListener := listenSSHConfigTestAgent(t)
+	agentClosed := make(chan struct{}, 1)
+	go func() {
+		for {
+			conn, err := agentListener.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_ = agent.ServeAgent(keyring, c)
+				select {
+				case agentClosed <- struct{}{}:
+				default:
+				}
+			}(conn)
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	method, cleanup, err := authentication(ctx, HostProfile{
+		Name: "agent",
+		Host: "127.0.0.1",
+		User: "cage",
+		Auth: AuthConfig{Kind: "agent", AgentSocket: agentPath},
+	}, ConnectSecrets{})
+	if err != nil {
+		t.Fatalf("authentication: %v", err)
+	}
+	cleaned := false
+	defer func() {
+		if !cleaned {
+			cleanup()
+		}
+	}()
+
+	// Exceed the key-listing timeout before signing to simulate TCP dialing,
+	// SSH handshake, or interactive approval (e.g. 1Password / YubiKey).
+	time.Sleep(agentListTimeout * 2)
+
+	_, hostPrivate, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostSigner, err := ssh.NewSignerFromKey(hostPrivate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverConfig := &ssh.ServerConfig{PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+		if !bytes.Equal(key.Marshal(), clientSigner.PublicKey().Marshal()) {
+			return nil, errors.New("wrong key")
+		}
+		return nil, nil
+	}}
+	serverConfig.AddHostKey(hostSigner)
+	sshListener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sshListener.Close() })
+	serverErr := make(chan error, 1)
+	go func() {
+		conn, err := sshListener.Accept()
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		server, _, _, err := ssh.NewServerConn(conn, serverConfig)
+		if err == nil {
+			_ = server.Close()
+		} else {
+			_ = conn.Close()
+		}
+		serverErr <- err
+	}()
+
+	conn, err := net.DialTimeout("tcp4", sshListener.Addr().String(), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	client, _, _, err := ssh.NewClientConn(conn, sshListener.Addr().String(), &ssh.ClientConfig{
+		User:            "cage",
+		Auth:            []ssh.AuthMethod{method},
+		HostKeyCallback: ssh.FixedHostKey(hostSigner.PublicKey()),
+	})
+	if err != nil {
+		_ = conn.Close()
+		t.Fatalf("SSH authentication after listing deadline elapsed: %v", err)
+	}
+	_ = client.Close()
+	if err := <-serverErr; err != nil {
+		t.Fatalf("server handshake: %v", err)
+	}
+
+	cleanup()
+	cleaned = true
+	select {
+	case <-agentClosed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("agent connection remained open after cleanup")
+	}
+
+	// Verify the listing deadline still bounds a stalled agent during Signers().
+	stalledPath, stalledListener := listenSSHConfigTestAgent(t)
+	unblockStalled := make(chan struct{})
+	t.Cleanup(func() { close(unblockStalled) })
+	go func() {
+		for {
+			conn, err := stalledListener.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				<-unblockStalled
+			}(conn)
+		}
+	}()
+	start := time.Now()
+	_, _, err = authentication(ctx, HostProfile{
+		Name: "stalled-agent",
+		Host: "127.0.0.1",
+		User: "cage",
+		Auth: AuthConfig{Kind: "agent", AgentSocket: stalledPath},
+	}, ConnectSecrets{})
+	var structured *Error
+	if !errors.As(err, &structured) || structured.Code != "agent_error" {
+		t.Fatalf("stalled agent listing = %v, want agent_error", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("stalled agent listing took %v, expected bounding by agentListTimeout", elapsed)
 	}
 }
