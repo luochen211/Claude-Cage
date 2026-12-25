@@ -2,19 +2,26 @@ package nativeclient
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
+	"github.com/Lee-xeo/Claude-Cage/internal/remotelink"
 )
 
 func TestResumeRebindsReclaimedLoopbackListener(t *testing.T) {
@@ -275,6 +282,95 @@ func TestSlowComputerDoesNotBlockForegroundOrNextSuspend(t *testing.T) {
 		synctest.Wait()
 		if !canceled.Load() {
 			t.Fatal("backgrounding left the slow lookup running")
+		}
+	})
+}
+
+type testDeviceSigner struct{ key *ecdsa.PrivateKey }
+
+func (d testDeviceSigner) PublicKeyDER() ([]byte, error) {
+	return x509.MarshalPKIXPublicKey(&d.key.PublicKey)
+}
+
+func (d testDeviceSigner) SignSHA256(digest []byte) ([]byte, error) {
+	return ecdsa.SignASN1(rand.Reader, d.key, digest)
+}
+
+func TestOpenSavedRenewsCertificateAfter24Hours(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dev := testDeviceSigner{key}
+		expectedPin, err := Fingerprint(dev)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var rooms atomic.Int32
+		lookup := func(context.Context, string, string) (mobilelink.ClientInvitation, error) {
+			return mobilelink.ClientInvitation{
+				ID:          fmt.Sprintf("room-%d", rooms.Add(1)),
+				ClientToken: "token",
+				ExpiresAt:   time.Now().Add(time.Minute),
+			}, nil
+		}
+
+		var mu sync.Mutex
+		var certs []*x509.Certificate
+		var connectErr error
+		connect := func(_ context.Context, _, _, _ string, identity *remotelink.Identity, _ string) (*mobilelink.Client, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if identity == nil || identity.Certificate.Leaf == nil {
+				connectErr = errors.New("missing client identity certificate")
+				return nil, connectErr
+			}
+			if identity.Pin != expectedPin {
+				connectErr = fmt.Errorf("unexpected client pin %q, want %q", identity.Pin, expectedPin)
+				return nil, connectErr
+			}
+			cert := identity.Certificate.Leaf
+			now := time.Now()
+			if now.Before(cert.NotBefore) || !now.Before(cert.NotAfter) {
+				connectErr = errors.New("peer identity certificate is outside its validity period")
+				return nil, connectErr
+			}
+			certs = append(certs, cert)
+			return nil, nil
+		}
+
+		c, err := openSaved("https://relay.invalid", "lookup", "sha256:host", dev, lookup, connect)
+		if err != nil {
+			t.Fatalf("initial openSaved failed: %v", err)
+		}
+		defer c.Close()
+
+		c.Suspend()
+		time.Sleep(25 * time.Hour)
+		if !c.Resume() {
+			t.Fatal("Resume returned false")
+		}
+		synctest.Wait()
+
+		mu.Lock()
+		defer mu.Unlock()
+		if connectErr != nil {
+			t.Fatalf("reconnect after 25h failed: %v", connectErr)
+		}
+		if len(certs) != 2 {
+			t.Fatalf("expected 2 connection attempts, got %d", len(certs))
+		}
+		now := time.Now()
+		if now.Before(certs[0].NotAfter) {
+			t.Fatalf("initial cert unexpectedly still valid at %v (NotAfter=%v)", now, certs[0].NotAfter)
+		}
+		if !now.Before(certs[1].NotAfter) {
+			t.Fatalf("renewed cert expired at %v (NotAfter=%v)", now, certs[1].NotAfter)
+		}
+		if certs[0].SerialNumber.Cmp(certs[1].SerialNumber) == 0 {
+			t.Fatalf("reconnect reused initial certificate serial %s", certs[0].SerialNumber)
 		}
 	})
 }

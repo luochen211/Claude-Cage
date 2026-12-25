@@ -117,11 +117,16 @@ func Open(relayOrigin, roomID, clientToken, trustedHostPin string, device Device
 // OpenSaved resolves a fresh room for an already verified host. It does not
 // send any application operation, including during recovery after disconnect.
 func OpenSaved(relayOrigin, lookupToken, trustedHostPin string, device DeviceSigner) (*Client, error) {
+	return openSaved(relayOrigin, lookupToken, trustedHostPin, device, lookupSaved, mobilelink.ConnectClient)
+}
+
+func openSaved(
+	relayOrigin, lookupToken, trustedHostPin string,
+	device DeviceSigner,
+	lookup func(context.Context, string, string) (mobilelink.ClientInvitation, error),
+	connect func(context.Context, string, string, string, *remotelink.Identity, string) (*mobilelink.Client, error),
+) (*Client, error) {
 	adapter, err := signer(device)
-	if err != nil {
-		return nil, err
-	}
-	identity, err := remotelink.IdentityFromSigner(adapter)
 	if err != nil {
 		return nil, err
 	}
@@ -129,25 +134,32 @@ func OpenSaved(relayOrigin, lookupToken, trustedHostPin string, device DeviceSig
 	dial := func(parent context.Context) (*mobilelink.Client, error) {
 		ctx, stop := context.WithTimeout(parent, 25*time.Second)
 		defer stop()
-		room, err := lookupSaved(ctx, relayOrigin, lookupToken)
+		room, err := lookup(ctx, relayOrigin, lookupToken)
 		if err != nil {
 			return nil, err
 		}
-		link, err := mobilelink.ConnectClient(ctx, relayOrigin, room.ID, room.ClientToken, identity, trustedHostPin)
+		// Short-lived identity certificates expire after 24 hours; renew from
+		// the persistent device signer on each dial so long-lived sessions can
+		// reconnect without weakening peer certificate validity checks.
+		identity, err := remotelink.IdentityFromSigner(adapter)
+		if err != nil {
+			return nil, err
+		}
+		link, err := connect(ctx, relayOrigin, room.ID, room.ClientToken, identity, trustedHostPin)
 		if !errors.Is(err, mobilelink.ErrRoomGone) {
 			return link, err
 		}
 		// A sleeping phone may return just as the host rotates an idle room.
 		// Resolve one replacement within the same deadline. Never reuse the old
 		// ticket or retry a failed peer authentication.
-		next, err := lookupSaved(ctx, relayOrigin, lookupToken)
+		next, err := lookup(ctx, relayOrigin, lookupToken)
 		if err != nil {
 			return nil, err
 		}
 		if next.ID == room.ID {
 			return nil, mobilelink.ErrRoomGone
 		}
-		return mobilelink.ConnectClient(ctx, relayOrigin, next.ID, next.ClientToken, identity, trustedHostPin)
+		return connect(ctx, relayOrigin, next.ID, next.ClientToken, identity, trustedHostPin)
 	}
 	link, err := dial(lifetime)
 	if err != nil {

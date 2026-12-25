@@ -623,3 +623,102 @@ func TestSavedClientReopensRoomRetiredBeforeJoin(t *testing.T) {
 		t.Fatalf("joins=%d application requests=%d", joins.Load(), f.upstream.Load())
 	}
 }
+
+// A long-lived mobile app reconnects across days using the same saved Client.
+// Each dial must issue a fresh short-lived client certificate from the device
+// signer instead of reusing the startup certificate that expires after 24 hours.
+func TestSavedClientRenewsIdentityCertificateOnReconnect(t *testing.T) {
+	f := newFixture(t)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := device{key}
+	pin, err := nativeclient.Fingerprint(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup := strings.Repeat("A", 43)
+
+	serveCapturingCert := func(reconnecting bool) (<-chan *x509.Certificate, func()) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		t.Cleanup(cancel)
+		room, err := mobilelink.CreateDiscoverableRoom(ctx, f.base, strings.Repeat("t", 64), lookup)
+		for reconnecting && err != nil && mobilelink.Retryable(err) && ctx.Err() == nil {
+			time.Sleep(10 * time.Millisecond)
+			room, err = mobilelink.CreateDiscoverableRoom(ctx, f.base, strings.Repeat("t", 64), lookup)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		wsURL := "ws" + strings.TrimPrefix(f.base, "http") + "/v1/rooms/" + room.ID + "/host"
+		ws, _, err := websocket.DefaultDialer.DialContext(ctx, wsURL, http.Header{"Authorization": {"Bearer " + room.HostToken}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		certs := make(chan *x509.Certificate, 1)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			conn, err := remotelink.ServerAfterJoin(ctx, ws, f.identity, pin)
+			if err != nil {
+				return
+			}
+			stop := context.AfterFunc(ctx, func() { _ = conn.NetConn().Close() })
+			defer stop()
+			defer conn.NetConn().Close()
+			if peers := conn.ConnectionState().PeerCertificates; len(peers) > 0 {
+				certs <- peers[0]
+			}
+			(&http2.Server{}).ServeConn(conn, &http2.ServeConnOpts{
+				Context: ctx,
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"projects":["B"]}`)
+				}),
+			})
+		}()
+		return certs, func() { cancel(); <-done }
+	}
+
+	certs1, stop1 := serveCapturingCert(false)
+	c, err := nativeclient.OpenSaved(f.base, lookup, f.identity.Pin, d)
+	if err != nil {
+		stop1()
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if resp, err := c.Request("GET", "/api/mobile/cli/projects", nil); err != nil || resp.Status != http.StatusOK {
+		stop1()
+		t.Fatalf("initial request failed: resp=%v err=%v", resp, err)
+	}
+	cert1 := <-certs1
+
+	// Advance past the 1-second X.509 UTCTime tick so a freshly minted
+	// certificate has a strictly later NotAfter timestamp.
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)) + 10*time.Millisecond)
+
+	c.Suspend()
+	stop1()
+
+	certs2, stop2 := serveCapturingCert(true)
+	defer stop2()
+	if !c.Resume() {
+		t.Fatal("Resume returned false")
+	}
+	if resp, err := c.Request("GET", "/api/mobile/cli/projects", nil); err != nil || resp.Status != http.StatusOK {
+		t.Fatalf("reconnected request failed: resp=%v err=%v", resp, err)
+	}
+	cert2 := <-certs2
+
+	if cert1.SerialNumber.Cmp(cert2.SerialNumber) == 0 {
+		t.Fatalf("reconnect reused initial certificate serial %s", cert1.SerialNumber)
+	}
+	if !cert2.NotAfter.After(cert1.NotAfter) {
+		t.Fatalf("reconnected certificate NotAfter (%v) did not advance past initial (%v)", cert2.NotAfter, cert1.NotAfter)
+	}
+	if !bytes.Equal(cert1.RawSubjectPublicKeyInfo, cert2.RawSubjectPublicKeyInfo) {
+		t.Fatal("reconnected certificate changed pinned device public key")
+	}
+}
