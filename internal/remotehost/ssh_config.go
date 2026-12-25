@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/user"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -32,7 +33,19 @@ type sshDirective struct {
 	values   []string
 }
 
-const sshConfigMaxBytes = 1 << 20
+type sshMatchCondition struct {
+	kind     string // "all", "host", "originalhost"
+	patterns []string
+	negated  bool
+}
+
+const (
+	sshConfigMaxBytes                = 1 << 20
+	sshConfigMaxPatternLen           = 253
+	sshConfigMaxMatchBlocks          = 256
+	sshConfigMaxMatchPatternsPerLine = 128
+	sshConfigMaxMatchTotalPatterns   = 2048
+)
 
 // ReadSSHConfig reads only the current user's .ssh/config. In particular it
 // never opens IdentityFile, runs ssh -G (which may execute Match exec), or
@@ -168,9 +181,14 @@ func parseSSHConfig(reader io.Reader, defaultUser string) (SSHConfigPreview, err
 	digest.Write([]byte("\x00" + defaultUser))
 	result.Revision = hex.EncodeToString(digest.Sum(nil))
 	var directives []sshDirective
+	var skippedMatchBlocks [][]sshMatchCondition
+	skippedMatchPatterns := 0
 	var aliases []string
 	seen := map[string]bool{}
 	patterns := []string{"*"}
+	inHost := false
+	var matchConditions []sshMatchCondition
+	matchMarked := false
 	scanner := bufio.NewScanner(strings.NewReader(strings.TrimPrefix(string(data), "\ufeff")))
 	scanner.Buffer(make([]byte, 4096), 65536)
 	for scanner.Scan() {
@@ -185,21 +203,33 @@ func parseSSHConfig(reader io.Reader, defaultUser string) (SSHConfigPreview, err
 		if len(words) < 2 || !validSSHConfigKeyword(key) || hasControl(strings.Join(words, "")) {
 			return result, failure("ssh_config_invalid", "SSH 配置指令格式无效")
 		}
-		if key == "include" || key == "match" {
-			// These can change subsequent Host scopes and first-value precedence.
-			// Refuse the whole preview rather than silently import a wrong target.
-			return result, failure("ssh_config_unsupported", "暂不支持包含 Include 或 Match 的 SSH 配置，请手动添加主机；不会执行配置中的命令")
+		if key == "match" {
+			// Never execute Match exec or evaluate dynamic predicates. For static
+			// Match blocks (all / host / originalhost), track whether the block
+			// sets any route, target, or authentication option so matching hosts
+			// are skipped rather than imported with wrong settings.
+			inHost = false
+			patterns = nil
+			matchConditions, err = parseStaticMatch(words[1:])
+			if err != nil {
+				return result, err
+			}
+			matchMarked = false
+			continue
 		}
 		if key == "host" {
 			if len(words) > 129 {
 				return result, failure("ssh_config_limit", "单个 Host 段的匹配规则过多")
 			}
+			inHost = true
+			matchConditions = nil
+			matchMarked = false
 			patterns = append([]string(nil), words[1:]...)
 			for i := range patterns {
 				patterns[i] = strings.TrimSpace(patterns[i])
 			}
 			for _, alias := range patterns {
-				if len(alias) > 253 {
+				if len(alias) > sshConfigMaxPatternLen {
 					return result, failure("ssh_config_limit", "SSH 主机别名或匹配规则过长")
 				}
 				if strings.ContainsAny(alias, "*?!") {
@@ -214,6 +244,35 @@ func parseSSHConfig(reader io.Reader, defaultUser string) (SSHConfigPreview, err
 			if len(aliases) > 100 {
 				return result, failure("ssh_config_limit", "SSH 配置最多导入 100 个主机别名")
 			}
+			continue
+		}
+		if len(matchConditions) > 0 {
+			// Include and any non-harmless directive inside a static Match
+			// block mark the block skipped without reading or retaining args.
+			if !matchMarked && !isHarmlessMatchDirective(key, words[1:]) {
+				skippedMatchBlocks = append(skippedMatchBlocks, matchConditions)
+				skippedMatchPatterns += sshMatchBlockPatternCount(matchConditions)
+				if len(skippedMatchBlocks) > sshConfigMaxMatchBlocks || skippedMatchPatterns > sshConfigMaxMatchTotalPatterns {
+					return result, failure("ssh_config_limit", "SSH 配置 Match 匹配规则过多")
+				}
+				matchMarked = true
+			}
+			continue
+		}
+		if key == "include" {
+			// Never open or read external files. Ignore top-level or dynamic-Match
+			// Include (such as Lima/OrbStack/Colima prefixes), but record Include
+			// inside a Host section so affected aliases are skipped rather than
+			// silently losing included proxy or target overrides.
+			if inHost {
+				directives = append(directives, sshDirective{patterns, key, []string{}})
+				if len(directives) > 8192 {
+					return result, failure("ssh_config_limit", "SSH 配置指令过多")
+				}
+			}
+			continue
+		}
+		if len(patterns) == 0 {
 			continue
 		}
 		directives = append(directives, sshDirective{patterns, key, words[1:]})
@@ -236,6 +295,10 @@ func parseSSHConfig(reader io.Reader, defaultUser string) (SSHConfigPreview, err
 		profile, reason := sshConfigProfile(alias, defaultUser, keys, values)
 		if reason != "" {
 			result.Skipped = append(result.Skipped, SSHConfigSkip{alias, reason})
+			continue
+		}
+		if sshMatchBlocksApply(skippedMatchBlocks, alias, profile.Host) {
+			result.Skipped = append(result.Skipped, SSHConfigSkip{alias, "Cage 无法保留此连接设置：match"})
 			continue
 		}
 		result.Hosts = append(result.Hosts, profile)
@@ -268,41 +331,15 @@ func sshConfigProfile(alias, defaultUser string, keys []string, values map[strin
 	for _, key := range keys {
 		args := values[key]
 		switch key {
-		case "hostname", "user", "port", "identityagent", "identitiesonly":
+		case "hostname", "user", "port", "identityagent":
 			if len(args) != 1 {
 				return HostProfile{}, "SSH 配置参数数量无效"
 			}
-		case "identityfile", "addkeystoagent", "usekeychain", "forwardagent", "forwardx11", "forwardx11trusted",
-			"localforward", "remoteforward", "dynamicforward", "requesttty", "serveraliveinterval",
-			"serveralivecountmax", "tcpkeepalive", "loglevel", "compression", "sendenv", "setenv",
-			"stricthostkeychecking", "userknownhostsfile", "globalknownhostsfile", "hashknownhosts",
-			"connecttimeout", "controlmaster", "controlpath", "controlpersist", "updatehostkeys",
-			"checkhostip", "ignoreunknown":
-		case "proxycommand", "proxyjump":
-			if len(args) != 1 || !strings.EqualFold(args[0], "none") {
-				return HostProfile{}, "依赖代理、跳板机或主机名规范化，请手动配置"
-			}
-		case "canonicalizehostname", "addressfamily", "pubkeyauthentication":
-			compatible := "no"
-			switch key {
-			case "addressfamily":
-				compatible = "any"
-			case "pubkeyauthentication":
-				compatible = "yes"
-			}
-			if len(args) != 1 || !strings.EqualFold(args[0], compatible) {
-				return HostProfile{}, "Cage 无法保留此连接设置：" + key
-			}
-		case "preferredauthentications":
-			if len(args) != 1 || !strings.Contains(","+strings.ToLower(args[0])+",", ",publickey,") {
-				return HostProfile{}, "PreferredAuthentications 未包含 publickey，请手动选择认证方式"
-			}
 		default:
-			return HostProfile{}, "包含暂不支持的连接选项：" + key
+			if reason := checkIgnoredSSHDirective(key, args); reason != "" {
+				return HostProfile{}, reason
+			}
 		}
-	}
-	if !strings.EqualFold(get("identitiesonly", "no"), "no") {
-		return HostProfile{}, "IdentitiesOnly 无法通过导入保留，请手动选择认证方式"
 	}
 	name := get("hostname", alias)
 	// HostName supports %h and %%; reject every other expansion literally.
@@ -339,11 +376,15 @@ func sshConfigProfile(alias, defaultUser string, keys []string, values map[strin
 	if strings.Contains(socket, "%") || strings.Contains(socket, "${") {
 		return HostProfile{}, "IdentityAgent 不支持变量展开，请填写完整的本机路径"
 	}
-	if socket != "" && !validAgentSocket(runtime.GOOS, socket) {
-		if runtime.GOOS == "windows" {
-			return HostProfile{}, "IdentityAgent 需要使用本机 Windows 命名管道"
+	if socket != "" {
+		expandedSocket, ok := expandSSHHomePath(runtime.GOOS, socket)
+		if !ok || !validAgentSocket(runtime.GOOS, expandedSocket) {
+			if runtime.GOOS == "windows" {
+				return HostProfile{}, "IdentityAgent 需要使用本机 Windows 命名管道"
+			}
+			return HostProfile{}, "IdentityAgent 需要使用符合系统长度限制的 Unix 套接字绝对路径"
 		}
-		return HostProfile{}, "IdentityAgent 需要使用符合系统长度限制的 Unix 套接字绝对路径"
+		socket = expandedSocket
 	}
 	p := HostProfile{Name: alias, Host: expanded.String(), Port: port, User: get("user", defaultUser), Auth: AuthConfig{Kind: "agent", AgentSocket: socket}}
 	normalized, err := normalizeProfile(p)
@@ -351,6 +392,234 @@ func sshConfigProfile(alias, defaultUser string, keys []string, values map[strin
 		return HostProfile{}, "主机名、用户名或端口不符合 Cage 连接要求"
 	}
 	return normalized, ""
+}
+
+// parseStaticMatch parses static Match criteria (all, final, host, originalhost)
+// without executing commands. When host/originalhost is combined with other
+// criteria (e.g. user, localuser, tagged, exec, all), the host/originalhost
+// conditions are conservatively retained so matching hosts are skipped rather
+// than silently downgraded to direct connections.
+func parseStaticMatch(args []string) ([]sshMatchCondition, error) {
+	if len(args) > sshConfigMaxMatchPatternsPerLine {
+		return nil, failure("ssh_config_limit", "单个 Match 段的匹配规则过多")
+	}
+	var conditions []sshMatchCondition
+	hasAll := false
+	hasDynamic := false
+	linePatterns := 0
+	for i := 0; i < len(args); i++ {
+		token := args[i]
+		negated := strings.HasPrefix(token, "!")
+		if negated {
+			token = token[1:]
+		}
+		key, val, hasEq := strings.Cut(token, "=")
+		key = strings.ToLower(key)
+		switch key {
+		case "canonical":
+			if negated || hasEq {
+				hasDynamic = true
+			}
+		case "final", "all":
+			if negated || hasEq {
+				hasDynamic = true
+			} else {
+				hasAll = true
+			}
+		case "host", "originalhost":
+			if !hasEq {
+				if i+1 >= len(args) {
+					hasDynamic = true
+					continue
+				}
+				i++
+				val = args[i]
+			}
+			val = strings.TrimSpace(val)
+			if val == "" {
+				hasDynamic = true
+				continue
+			}
+			if strings.Count(val, ",") >= sshConfigMaxMatchPatternsPerLine {
+				return nil, failure("ssh_config_limit", "单个 Match 段的匹配规则过多")
+			}
+			var patterns []string
+			for _, p := range strings.Split(val, ",") {
+				p = strings.TrimSpace(p)
+				if p == "" {
+					continue
+				}
+				if len(p) > sshConfigMaxPatternLen {
+					return nil, failure("ssh_config_limit", "SSH Match 匹配规则过长")
+				}
+				linePatterns++
+				if linePatterns > sshConfigMaxMatchPatternsPerLine {
+					return nil, failure("ssh_config_limit", "单个 Match 段的匹配规则过多")
+				}
+				patterns = append(patterns, p)
+			}
+			if len(patterns) == 0 {
+				hasDynamic = true
+				continue
+			}
+			conditions = append(conditions, sshMatchCondition{
+				kind:     key,
+				patterns: patterns,
+				negated:  negated,
+			})
+		default:
+			// Dynamic/unsupported criterion (user, localuser, localnetwork,
+			// tagged, exec, version, etc.): skip its value when not in
+			// key=value form so subsequent host/originalhost criteria are
+			// still extracted.
+			hasDynamic = true
+			if !hasEq && i+1 < len(args) {
+				i++
+			}
+		}
+	}
+	if len(conditions) > 0 {
+		return conditions, nil
+	}
+	if hasAll && !hasDynamic {
+		return []sshMatchCondition{{kind: "all"}}, nil
+	}
+	return nil, nil
+}
+
+func (c sshMatchCondition) matches(alias, host string) bool {
+	if c.kind == "all" {
+		return true
+	}
+	target := host
+	if c.kind == "originalhost" {
+		target = alias
+	}
+	matched := sshHostApplies(c.patterns, target)
+	if c.negated {
+		return !matched
+	}
+	return matched
+}
+
+func sshMatchBlockPatternCount(conditions []sshMatchCondition) int {
+	total := 0
+	for _, c := range conditions {
+		if c.kind == "all" {
+			total++
+		} else {
+			total += len(c.patterns)
+		}
+	}
+	return total
+}
+
+func sshMatchBlocksApply(blocks [][]sshMatchCondition, alias, host string) bool {
+	for _, conditions := range blocks {
+		matched := true
+		for _, cond := range conditions {
+			if !cond.matches(alias, host) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+// checkIgnoredSSHDirective validates directives that Cage does not need to
+// preserve (or that must take a compatible no-op value). Returns "" when the
+// directive is harmless, or a non-empty skip reason otherwise. Connection-shaping
+// directives (hostname, user, port, identityagent) are handled directly by
+// sshConfigProfile and are never considered harmless inside a Match block.
+func checkIgnoredSSHDirective(key string, args []string) string {
+	switch key {
+	case "identitiesonly":
+		// Imported hosts always authenticate via the local SSH agent
+		// (same explicit trade-off as IdentityFile / UseKeychain).
+		if len(args) != 1 {
+			return "SSH 配置参数数量无效"
+		}
+		v := strings.TrimSpace(args[0])
+		if !strings.EqualFold(v, "yes") && !strings.EqualFold(v, "no") {
+			return "Cage 无法保留此连接设置：" + key
+		}
+		return ""
+	case "identityfile", "addkeystoagent", "usekeychain", "forwardagent", "forwardx11", "forwardx11trusted",
+		"localforward", "remoteforward", "dynamicforward", "requesttty", "serveraliveinterval",
+		"serveralivecountmax", "tcpkeepalive", "loglevel", "compression", "sendenv", "setenv",
+		"stricthostkeychecking", "userknownhostsfile", "globalknownhostsfile", "hashknownhosts",
+		"connecttimeout", "controlmaster", "controlpath", "controlpersist", "updatehostkeys",
+		"checkhostip", "ignoreunknown":
+		return ""
+	case "proxycommand", "proxyjump":
+		if len(args) != 1 || !strings.EqualFold(args[0], "none") {
+			return "依赖代理、跳板机或主机名规范化，请手动配置"
+		}
+		return ""
+	case "canonicalizehostname", "addressfamily", "pubkeyauthentication":
+		compatible := "no"
+		switch key {
+		case "addressfamily":
+			compatible = "any"
+		case "pubkeyauthentication":
+			compatible = "yes"
+		}
+		if len(args) != 1 || !strings.EqualFold(args[0], compatible) {
+			return "Cage 无法保留此连接设置：" + key
+		}
+		return ""
+	case "preferredauthentications":
+		if len(args) != 1 || !strings.Contains(","+strings.ToLower(args[0])+",", ",publickey,") {
+			return "PreferredAuthentications 未包含 publickey，请手动选择认证方式"
+		}
+		return ""
+	default:
+		return "包含暂不支持的连接选项：" + key
+	}
+}
+
+func isHarmlessMatchDirective(key string, args []string) bool {
+	return checkIgnoredSSHDirective(key, args) == ""
+}
+
+// expandSSHHomePath expands a leading "~/" in a Unix IdentityAgent path
+// against the current user's home directory, rejecting path traversal ("..").
+func expandSSHHomePath(goos, value string) (string, bool) {
+	if goos == "windows" || !strings.HasPrefix(value, "~/") {
+		return value, true
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || !strings.HasPrefix(home, "/") || hasControl(home) {
+		return "", false
+	}
+	for _, segment := range strings.Split(home, "/") {
+		if segment == ".." {
+			return "", false
+		}
+	}
+	rel := strings.TrimPrefix(value, "~/")
+	if rel == "" || strings.HasSuffix(rel, "/") || hasControl(rel) {
+		return "", false
+	}
+	for _, segment := range strings.Split(rel, "/") {
+		if segment == ".." {
+			return "", false
+		}
+	}
+	cleanHome := path.Clean(home)
+	expanded := path.Join(cleanHome, rel)
+	if cleanHome == "/" {
+		if expanded == "/" || !strings.HasPrefix(expanded, "/") {
+			return "", false
+		}
+	} else if !strings.HasPrefix(expanded, cleanHome+"/") {
+		return "", false
+	}
+	return expanded, true
 }
 
 // ImportSSHHosts atomically appends agent-only profiles. Existing aliases and

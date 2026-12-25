@@ -77,7 +77,7 @@ keywords: 云端 远程部署 VPS SSH macOS Mac 无KVM rootless 服务器 主机
 
 在「SSH 主机」侧栏点「导入本机 SSH 配置」，勾选要添加的主机。macOS 和 Linux 读取 `~/.ssh/config`，Windows 读取 `%USERPROFILE%\.ssh\config`。已有记录和已核对的 SSH 指纹会保留。
 
-导入的主机用本机 SSH agent 登录。先用 `ssh-add` 加入密钥，Cage 不读取私钥。需要跳板机或代理命令的主机会跳过。配置含 `Include` 或 `Match` 时，请手动添加主机。
+导入的主机用本机 SSH agent 登录。先用 `ssh-add` 加入密钥，Cage 不读取私钥。需要跳板机或代理命令的主机会跳过。导入时不读取外部 `Include` 文件，也不会执行 `Match exec`：顶层 `Include` 与动态 `Match` 段会忽略，位于 `Host` 或静态 `Match`（`all` / `final` / `host` / `originalhost`）内且影响连接路由、目标或认证的项会跳过对应主机，需要时请手动添加。
 
 <figure class="guide-shot">
   <a href="../../www/public/docs/screenshots/ssh-host-form.jpg" target="_blank" rel="noopener" aria-label="查看原图：远程主机地址、认证与私钥路径表单"><img src="../../www/public/docs/screenshots/ssh-host-form.jpg" alt="远程主机地址、认证与私钥路径表单" width="2560" height="1764" loading="lazy" decoding="async" /></a>
