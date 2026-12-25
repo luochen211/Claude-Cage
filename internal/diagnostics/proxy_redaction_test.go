@@ -80,7 +80,8 @@ func TestRedactProxyAddresses(t *testing.T) {
 		{"（代码 node.handshake.timeout.example.com）", "（代码 [host]）"},
 		{"（代码 node.handshake.timeout:443）", "（代码 [host]）"},
 		{"（代码 NODE.HANDSHAKE.TIMEOUT）", "（代码 [host]）"},
-		{"（代码 environment.control.attach）", "（代码 [host]）"},
+		{"（代码 unknown.control.attach）", "（代码 [host]）"},
+		{"（代码 environment.control.attach）", "（代码 environment.control.attach）"},
 		{"https://node.handshake.timeout/secret", "[url]"},
 		{"call settings.probe 外网保持关闭。（代码 node.handshake.timeout） static.example-provider.io:1337", "call settings.probe 外网保持关闭。（代码 node.handshake.timeout） [host]"},
 		{"（代码 node.handshake.timeout）api.example.com", "（代码 node.handshake.timeout）[host]"},
@@ -305,10 +306,22 @@ func TestGuestRunnerRedactsProxyAddresses(t *testing.T) {
 	if err := os.WriteFile(script, []byte(GuestRunner()), 0600); err != nil {
 		t.Fatal(err)
 	}
-	input := `file=C:\Users\First\disk,logfile=D:\Users\Second\log` + "\n" + setupHint + "\nLANG=C.UTF-8 LC_ALL=C.UTF-8.example\n" + proxyFailure + "\n[::ffff:192.0.2.8]:443 fe80::1%en0 0123456789abcdef01234567 token=private-token" +
-		"\nError: socket path `/Users/alice/deep folder/state/ssh.sock.1234` is too long: >= UNIX_PATH_MAX=104" +
-		"\n外网保持关闭。（代码 node.handshake.timeout） api.example.com\n（代码 node.example.com）"
-	input += "\n" + `file=\Users\O'Connor\disk` + "\n" + `old [home path]'Connor\disk`
+	lines := []string{
+		`file=C:\Users\First\disk,logfile=D:\Users\Second\log`,
+		setupHint,
+		"LANG=C.UTF-8 LC_ALL=C.UTF-8.example",
+		proxyFailure,
+		"[::ffff:192.0.2.8]:443 fe80::1%en0 0123456789abcdef01234567 token=private-token",
+		"Error: socket path `/Users/alice/deep folder/state/ssh.sock.1234` is too long: >= UNIX_PATH_MAX=104",
+		"外网保持关闭。（代码 node.handshake.timeout） api.example.com",
+		"（代码 node.example.com）",
+		`file=\Users\O'Connor\disk`,
+		`old [home path]'Connor\disk`,
+	}
+	for _, tc := range redactPreservationCases {
+		lines = append(lines, tc.input)
+	}
+	input := strings.Join(lines, "\n")
 	cmd := exec.Command("uv", "run", "--no-project", "python", script, "/bin/sh", "-c", `printf '%s\n' "$1"`, "sh", input)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -322,5 +335,155 @@ func TestGuestRunnerRedactsProxyAddresses(t *testing.T) {
 	}
 	if want := Redact(input) + "\n"; string(out) != want {
 		t.Fatalf("host and guest redaction differ: got %q, want %q", out, want)
+	}
+}
+
+var redactPreservationCases = []struct{ input, want string }{
+	// Quoted paths with spaces and embedded apostrophes stay completely masked.
+	{"open '/Users/alice/My Secret File.txt' failed", "open '[home path]' failed"},
+	{`open "/Users/alice/My Secret File.txt" failed`, `open "[home path]" failed`},
+	{`open "C:\Users\First Name\secret file.txt" failed`, `open "[home path]" failed`},
+	{"open '/Users/D'Angelo/My Secret File.txt' failed", "open '[home path]' failed"},
+	{"open ('/Users/alice/My Secret File.txt') failed: 'other'", "open ('[home path]') failed: 'other'"},
+	{"copy '/Users/alice/a b.txt' to '/Users/bob/c d.txt'", "copy '[home path]' to '[home path]'"},
+	// Unquoted paths with >=3 spaces, trailing spaced filenames, or spaced system dirs stay masked.
+	{"/Users/alice/My Very Secret Folder/report.pdf", "[home path]"},
+	{"/Users/alice/Documents/Secret Project.docx", "[home path]"},
+	{"/Users/alice smith", "[home path]"},
+	{"open /Users/alice smith: permission denied", "open [home path]: permission denied"},
+	{"C:/Users/First Name", "[home path]"},
+	{`open C:\Users\First Name\secret file.txt: access is denied`, "open [home path]: access is denied"},
+	{`open C:\Users\O'Connor Name\my secret.txt: access is denied`, "open [home path]: access is denied"},
+	{`old [home path]'Connor Name\my secret.txt`, "old [home path]"},
+	{"/Applications/Claude Cage.app/Contents/MacOS/Claude Cage", "[home path]"},
+	{"/tmp/alice smith/token", "[home path]"},
+	{"/Volumes/My External Backup Drive/secret", "[home path]"},
+	{"open /Users/alice/Meeting with Bob/notes.txt", "open [home path]"},
+	// Personal paths whose directory or file names contain diagnostic words or punctuation must never leak fragments.
+	{"open /Users/alice/error logs/secret.txt", "open [home path]"},
+	{"open /Users/alice/error logs/secret.txt failed with timeout", "open [home path] failed with timeout"},
+	{"open /Users/alice/my failed project/notes.txt", "open [home path]"},
+	{"open /Users/alice/my failed with Bob/secret.pdf", "open [home path]"},
+	{`open C:\Users\Alice\my failed with Bob\secret.pdf`, "open [home path]"},
+	{"open /Users/alice/my failed with Bob/subdir", "open [home path]"},
+	{"open /Users/alice/what failed to sync/tax-2026.pdf", "open [home path]"},
+	{"open /Users/alice/notes cannot open/passwords.txt", "open [home path]"},
+	{"open /Users/alice/my failed with report.pdf", "open [home path]"},
+	{"open /Users/alice/my failed with 机密.pdf", "open [home path]"},
+	{`open C:\Users\Alice\my failed with 机密.pdf`, "open [home path]"},
+	{"open /Users/alice/my failed with secret.7z", "open [home path]"},
+	{`open C:\Users\Alice\my failed with secret.7z`, "open [home path]"},
+	{"open /Users/alice/my failed with secret.sqlite3", "open [home path]"},
+	{"open /Users/alice/Documents/test failed (copy).backup", "open [home path]"},
+	{"open /Users/alice/Documents/test failed (copy).c", "open [home path]"},
+	{"open /Users/alice/Documents/test failed (copy).txt", "open [home path]"},
+	{"open /Users/alice/Documents/test failed (2).pdf", "open [home path]"},
+	{"open /Users/alice/Documents/report error (final).pdf", "open [home path]"},
+	{"open /Users/alice/Documents/secret denied (2).docx", "open [home path]"},
+	{"open /Users/alice/Project Alpha; Beta", "open [home path]"},
+	{"open /Users/alice/my read/write folder", "open [home path]"},
+	{"open /Users/alice/My. The Secret", "open [home path]"},
+	{"open /Users/alice/closed deals/client.pdf", "open [home path]"},
+	{"open /Users/alice/missing files/secret.doc", "open [home path]"},
+	{"open /Users/alice/Dr. Smith/secret.txt", "open [home path]"},
+	{"open /Users/alice/Documents/Dr. Smith.pdf", "open [home path]"},
+	{"open /Users/alice/Documents/Dr. Smith", "open [home path]"},
+	{"open /Users/alice/Documents/what failed.txt", "open [home path]"},
+	{"open /Users/alice/Documents/my error.log", "open [home path]"},
+	{"open /Users/alice/Documents/my error report.txt", "open [home path]"},
+	{"open /Users/alice/Documents/my error report", "open [home path]"},
+	{"open /Users/alice/Documents/my failed attempt.docx", "open [home path]"},
+	{"open /Users/alice/Documents/project closed.docx", "open [home path]"},
+	{"open /Users/alice/Documents/notes while traveling.md", "open [home path]"},
+	{"open /Users/alice/when bored/secret.txt", "open [home path]"},
+	{"open /Users/alice/sent via email/secret.txt", "open [home path]"},
+	{"open /Users/alice/foo; bar/secret.txt", "open [home path]"},
+	{"open /Users/alice/Project -a test/secret.txt", "open [home path]"},
+	{"open /Users/alice/my read/write folder/secret.txt", "open [home path]"},
+	{`open C:\Users\Alice\error logs\secret.txt`, "open [home path]"},
+	{`open C:\Users\Alice\Documents\what failed.txt`, "open [home path]"},
+	{`copy /Users/alice/a.txt to C:\Users\Bob\b.txt`, "copy [home path] to [home path]"},
+	{`copy /Users/alice/a.txt to '/Users/bob/b.txt'`, "copy [home path] to '[home path]'"},
+	// Unquoted Unix system paths stop at whitespace without swallowing trailing text.
+	{"exec /usr/bin/ssh failed with timeout", "exec [home path] failed with timeout"},
+	{"missing /usr/share/zoneinfo/Asia/Shanghai while configuring timezone", "missing [home path] while configuring timezone"},
+	{"zone /usr/share/zoneinfo/Asia/Shanghai unavailable", "zone [home path] unavailable"},
+	{"E: Could not get lock /var/lib/apt/lists/lock. It is held by process 812 (apt-get)", "E: Could not get lock [home path]. It is held by process 812 (apt-get)"},
+	{"configuration file /private/config.yaml test is successful", "configuration file [home path] test is successful"},
+	{"exec /usr/bin/ssh -F /etc/ssh/ssh_config failed with timeout", "exec [home path] -F [home path] failed with timeout"},
+	// Unquoted Windows paths preserve trailing text and do not bridge across error prose.
+	{`exec C:\Windows\System32\ssh.exe failed with timeout`, "exec [home path] failed with timeout"},
+	{`open C:\Users\First Name\one failed with timeout`, "open [home path] failed with timeout"},
+	{`open C:\Users\First Name\my dir\ failed with timeout`, "open [home path] failed with timeout"},
+	{`open C:\Windows\System32\ssh.exe failed with i/o timeout`, "open [home path] failed with i/o timeout"},
+	{`open C:/Users/Test User/one failed with timeout`, "open [home path] failed with timeout"},
+	{`open C:\Users\O'Connor Name\disk failed with timeout`, "open [home path] failed with timeout"},
+	{`open C:\Users\Alice\a.txt failed with C:\Users\Bob\b.txt`, "open [home path] failed with [home path]"},
+	{`open C:\Users\Alice\a.txt failed with foo\bar`, "open [home path] failed with foo\\bar"},
+	// User/mount Unix paths redact spaced user directories while keeping trailing diagnostics and slash phrases.
+	{"/Users/alice smith/secret", "[home path]"},
+	{"open /Users/alice smith/secret failed with timeout", "open [home path] failed with timeout"},
+	{"open /Users/alice/Cage Data/state/lima/ssh.sock failed with timeout", "open [home path] failed with timeout"},
+	{"Error: VM name too long: its sockets in /Users/alice/state would need 175 characters, at most 107", "Error: VM name too long: its sockets in [home path] would need 175 characters, at most 107"},
+	{"open /Users/alice/state failed with i/o timeout", "open [home path] failed with i/o timeout"},
+	{"open /Users/alice/a.txt via http/1.1 failed", "open [home path] via http/1.1 failed"},
+	{"open /Users/alice/a.txt with n/a status", "open [home path] with n/a status"},
+	{"open /Users/alice/a.txt read/write error", "open [home path] read/write error"},
+	{"open /Users/alice/a.txt; cause=timeout", "open [home path]; cause=timeout"},
+	{"open /Users/alice/a.txt failed with中文错误", "open [home path] failed with中文错误"},
+	{"open /Users/alice/a.txt from internal/diagnostics/safety.go:42", "open [home path] from internal/diagnostics/safety.go:42"},
+	{"连接失败api.example.com提示", "连接失败[host]提示"},
+	{"open C:/Users/Alice/a.txt via http/1.1 failed", "open [home path] via http/1.1 failed"},
+	{"copy /Users/alice/a.txt to /Users/bob/b.txt", "copy [home path] to [home path]"},
+	{"open /Users/O'Connor/disk failed with i/o timeout", "open [home path] failed with i/o timeout"},
+	// Internal usererror.Coded diagnostic codes stay readable inside （代码 ...）.
+	{"连接环境控制通道失败。（代码 environment.control.attach）", "连接环境控制通道失败。（代码 environment.control.attach）"},
+	{"基础共享已脱挂。（代码 share.unmounted）", "基础共享已脱挂。（代码 share.unmounted）"},
+	{"软件包管理器正被占用。（代码 package.lock.busy）", "软件包管理器正被占用。（代码 package.lock.busy）"},
+	{"等待环境内服务响应超时。（代码 browser.control.gateway_timeout）", "等待环境内服务响应超时。（代码 browser.control.gateway_timeout）"},
+	{"打开标签时浏览器控制暂时无响应。（代码 browser.control.tab_open）", "打开标签时浏览器控制暂时无响应。（代码 browser.control.tab_open）"},
+	{"环境的 SSH 主机密钥校验未通过。（代码 browser.ssh.host_key）", "环境的 SSH 主机密钥校验未通过。（代码 browser.ssh.host_key）"},
+	{"查询桌面应用版本失败。（代码 app.version.forbidden）", "查询桌面应用版本失败。（代码 app.version.forbidden）"},
+	{"下载桌面应用安装包失败。（代码 app.download.forbidden）", "下载桌面应用安装包失败。（代码 app.download.forbidden）"},
+	// Truncated diagnostic codes at line end stay readable without closing paren.
+	{"外网保持关闭。（代码 node.handshake.timeout", "外网保持关闭。（代码 node.handshake.timeout"},
+	{"连接环境控制通道失败。（代码 environment.control.attach", "连接环境控制通道失败。（代码 environment.control.attach"},
+	{"等待环境内服务响应超时。（代码 browser.control.gateway_timeout", "等待环境内服务响应超时。（代码 browser.control.gateway_timeout"},
+	// Bare codes, ports, and extra domain labels remain masked as hosts.
+	{"environment.control.attach", "[host]"},
+	{"share.unmounted", "[host]"},
+	{"（代码 environment.control.attach.example）", "（代码 [host]）"},
+	{"（代码 share.unmounted:443）", "（代码 [host]）"},
+	{"（代码 browser.control.gateway_timeout.example）", "（代码 [host]）"},
+	// Go/MJS source filenames stay readable only in explicit diagnostic or repo-path contexts.
+	{"see internal/workbench/connector.go:42 and internal/diagnostics/safety.go", "see internal/workbench/connector.go:42 and internal/diagnostics/safety.go"},
+	{"see internal/diagnostics/safety.go.", "see internal/diagnostics/safety.go."},
+	{"see internal/diagnostics/safety.go:42.", "see internal/diagnostics/safety.go:42."},
+	{"see cmd/cage/main.go:10 and ui/src/backend-message.mjs and ui/src/backend-message.test.mjs", "see cmd/cage/main.go:10 and ui/src/backend-message.mjs and ui/src/backend-message.test.mjs"},
+	{"panic at connector.go:42", "panic at connector.go:42"},
+	{"writing connector.go and safety.go", "writing connector.go and safety.go"},
+	{"writing connector.go.", "writing connector.go."},
+	{"reading backend-message.mjs and opening main.go", "reading backend-message.mjs and opening main.go"},
+	{"connect to api.example.com:443 from internal/diagnostics/safety.go", "connect to [host] from internal/diagnostics/safety.go"},
+	// Unanchored .go/.mjs tokens, extra labels, and ports without source context remain masked.
+	{"dial secret.go and connect to private-node.go", "dial [host] and connect to [host]"},
+	{"dial secret.go.", "dial [host]"},
+	{"proxy node: my-exit-node.mjs error in my-secret-file.test.mjs", "proxy node: [host] error in [host]"},
+	{"dial secret.connector.go and connector.go:443", "dial [host] and [host]"},
+	{"dial connector.go.example and backend-message.mjs:8443", "dial [host] and [host]"},
+	{"internal/diagnostics/safety.go.example internal/diagnostics/secret.example.com", "internal/diagnostics/[host] internal/diagnostics/[host]"},
+}
+
+func TestRedactPreservesTrailingTextAndInternalIdentifiers(t *testing.T) {
+	for _, tc := range redactPreservationCases {
+		t.Run(tc.input, func(t *testing.T) {
+			got := Redact(tc.input)
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			if Redact(got) != got {
+				t.Fatalf("repeated redaction changed output: %q -> %q", got, Redact(got))
+			}
+		})
 	}
 }

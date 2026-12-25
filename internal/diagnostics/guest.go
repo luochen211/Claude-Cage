@@ -8,16 +8,71 @@ import (
 // GuestRunner uses the same redaction expressions as the host, before journald
 // receives service output. stdin and systemd notify sockets remain inherited.
 func GuestRunner() string {
-	rules := make([][2]string, 0, len(patterns))
-	for _, p := range patterns {
-		rules = append(rules, [2]string{p.re.String(), strings.ReplaceAll(p.replacement, "${1}", `\g<1>`)})
+	encodeRules := func(items []redactionPattern) []byte {
+		rules := make([][2]string, 0, len(items))
+		for _, p := range items {
+			rules = append(rules, [2]string{p.re.String(), strings.ReplaceAll(p.replacement, "${1}", `\g<1>`)})
+		}
+		b, _ := json.Marshal(rules)
+		return b
 	}
-	b, _ := json.Marshal(rules)
+	unquoted := make([]string, 0, len(unquotedPathPatterns))
+	for _, re := range unquotedPathPatterns {
+		unquoted = append(unquoted, re.String())
+	}
+	unquotedJSON, _ := json.Marshal(unquoted)
 	return "#!/usr/bin/python3\n" + `import json, os, re, select, signal, subprocess, sys
-rules = [(re.compile(pattern), replacement) for pattern, replacement in json.loads(` + string(mustJSON(string(b))) + `)]
-host_in_message = re.compile(` + string(mustJSON(hostInMessage.String())) + `)
-public_diagnostic = re.compile(` + string(mustJSON(publicDiagnostic.String())) + `)
-private_block_begin = re.compile(` + string(mustJSON(privateBlockBegin.String())) + `)
+pre_rules = [(re.compile(pattern, re.ASCII), replacement) for pattern, replacement in json.loads(` + string(mustJSON(string(encodeRules(prePathPatterns)))) + `)]
+unquoted_path_rules = [re.compile(pattern, re.ASCII) for pattern in json.loads(` + string(mustJSON(string(unquotedJSON))) + `)]
+path_boundary = re.compile(` + string(mustJSON(pathBoundary.String())) + `, re.ASCII)
+rooted_path_start = re.compile(` + string(mustJSON(rootedPathStart.String())) + `, re.ASCII)
+safe_slash_token = re.compile(` + string(mustJSON(safeSlashToken.String())) + `, re.ASCII)
+safe_error_backslash = re.compile(` + string(mustJSON(safeErrorBackslash.String())) + `, re.ASCII)
+trailing_filename = re.compile(` + string(mustJSON(trailingFilename.String())) + `, re.ASCII)
+post_rules = [(re.compile(pattern, re.ASCII), replacement) for pattern, replacement in json.loads(` + string(mustJSON(string(encodeRules(postPathPatterns)))) + `)]
+host_in_message = re.compile(` + string(mustJSON(hostInMessage.String())) + `, re.ASCII)
+public_diagnostic = re.compile(` + string(mustJSON(publicDiagnostic.String())) + `, re.ASCII)
+private_block_begin = re.compile(` + string(mustJSON(privateBlockBegin.String())) + `, re.ASCII)
+def find_path_boundary(chunk, nxt):
+    probe = chunk
+    if nxt.startswith("'[home path]'") or nxt.startswith('"[home path]"') or nxt.startswith('\x60[home path]\x60'):
+        probe = chunk + '[home path]'
+    offset = 1
+    while offset < len(chunk):
+        loc = path_boundary.search(probe, offset)
+        if not loc:
+            return -1
+        cut = loc.start()
+        if cut >= len(chunk):
+            return -1
+        tail = probe[cut:]
+        next_path = rooted_path_start.search(tail)
+        segment = tail[:next_path.start()] if next_path else tail
+        cleaned = safe_slash_token.sub(' ', segment)
+        slash_ok = '/' not in cleaned
+        backslash_ok = '\\' not in cleaned or (cleaned.count('\\') == 1 and bool(safe_error_backslash.search(cleaned)))
+        if slash_ok and backslash_ok and not trailing_filename.search(cleaned):
+            return cut
+        offset = cut + 1
+    return -1
+def redact_unquoted_paths(text, pattern):
+    out = []
+    pos = 0
+    while pos < len(text):
+        match = pattern.search(text, pos)
+        if not match:
+            out.append(text[pos:])
+            break
+        start, end = match.span()
+        out.append(text[pos:start])
+        cut = find_path_boundary(text[start:end], text[end:])
+        if cut > 0:
+            out.append('[home path]')
+            pos = start + cut
+            continue
+        out.append('[home path]')
+        pos = end
+    return ''.join(out)
 def redact_host(match):
     return match[0] if public_diagnostic.fullmatch(match[0]) else match[1] + '[host]'
 # Handle stop signals before the child exists, so a stop that arrives while
@@ -70,7 +125,11 @@ def emit(data):
         if '-----END ' in line:
             private_key = False
         return
-    for pattern, replacement in rules:
+    for pattern, replacement in pre_rules:
+        line = pattern.sub(lambda match: match.expand(replacement), line)
+    for pattern in unquoted_path_rules:
+        line = redact_unquoted_paths(line, pattern)
+    for pattern, replacement in post_rules:
         line = pattern.sub(lambda match: match.expand(replacement), line)
     write_log(host_in_message.sub(redact_host, line).rstrip())
 buf = bytearray()
