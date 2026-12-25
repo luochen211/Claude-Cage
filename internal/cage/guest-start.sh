@@ -30,6 +30,9 @@ sudo tee /etc/fonts/conf.d/71-english-cjk-fallback.conf >/dev/null <<'FONTCONFIG
   </match>
 </fontconfig>
 FONTCONFIG
+# Strip default-emoji cmap entries into shadow DejaVu copies so browsers fall
+# back to Noto Color Emoji without altering any DejaVu text glyph or metric.
+sudo /usr/bin/python3 -I /usr/local/libexec/dejavu-fonts || echo 'fonts: DejaVu emoji fallback not updated' >&2
 mkdir -p "$HOME/.config/workbench"
 chmod 700 "$HOME/.config/workbench"
 if ! grep -qE '^password:[[:space:]]*[^[:space:]]+' "$HOME/.config/workbench/code-server.yaml" 2>/dev/null; then
