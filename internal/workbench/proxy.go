@@ -802,6 +802,7 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, opt proxyAppl
 	s.setMessage("正在验证节点配置…")
 	// The core resolves with the same endpoints as guest DNS and the DNS check.
 	p.GuestDNS, p.BootstrapDNS = old.DNSEndpoints(), old.BootstrapEndpoints()
+	p.BlockThirdPartyTelemetry = old.BlockThirdPartyTelemetry
 	if err := validateProxyCore(ctx, s.profile, p); err != nil {
 		return err
 	}
@@ -1118,6 +1119,37 @@ func (s *Server) proxyConnections(w http.ResponseWriter, r *http.Request) {
 		items = append(items, map[string]any{"id": c.ID, "host": host, "port": c.Metadata.Port, "network": c.Metadata.Network, "upload": c.Upload, "download": c.Download})
 	}
 	jsonReply(w, map[string]any{"connected": len(response.Connections), "connections": items, "uploadTotal": response.Upload, "downloadTotal": response.Download})
+}
+
+func (s *Server) proxyEgressObservability(w http.ResponseWriter, r *http.Request) {
+	if !s.hasTrustedView(r) {
+		http.Error(w, "请在已信任的 Cage 窗口查看出站域名观测", http.StatusForbidden)
+		return
+	}
+	s.mu.Lock()
+	blockTelemetry := s.preferences.BlockThirdPartyTelemetry
+	s.mu.Unlock()
+	response := map[string]any{
+		"supported":                   false,
+		"block_third_party_telemetry": blockTelemetry,
+		"totals":                      cage.EgressObservabilityTotals{},
+		"domains":                     []cage.EgressDomainStat{},
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if client, err := s.gateClient(); err == nil {
+		if snap, err := client.EgressObservability(ctx); err == nil {
+			domains := snap.Domains
+			if domains == nil {
+				domains = []cage.EgressDomainStat{}
+			}
+			response["supported"] = true
+			response["block_third_party_telemetry"] = snap.BlockThirdPartyTelemetry
+			response["totals"] = snap.Totals
+			response["domains"] = domains
+		}
+	}
+	jsonReply(w, response)
 }
 func (s *Server) proxyLogs(w http.ResponseWriter, r *http.Request) {
 	p, err := managedproxy.Load(s.profile)

@@ -4159,5 +4159,17 @@
   "无法保存远程主机配置": "No se pudo guardar la configuración de hosts remotos",
   "远程主机配置未能保存，现有文件保持不变": "No se guardó la configuración de hosts remotos; el archivo no ha cambiado",
   "远程主机配置已不存在": "La configuración del host remoto ya no existe",
-  "最多保存 100 台远程主机": "Se pueden guardar 100 hosts remotos como máximo"
+  "最多保存 100 台远程主机": "Se pueden guardar 100 hosts remotos como máximo",
+  "出站域名观测（无内容解密）": "Observabilidad de dominios salientes (sin descifrado)",
+  "仅统计 DNS 域名、分类与次数，不解密 HTTPS 内容，不拦截 Anthropic / Claude 核心域名。": "Solo registra dominios DNS, categorías y recuentos. No descifra contenido HTTPS ni bloquea dominios principales de Anthropic / Claude.",
+  "拦截第三方遥测域名（Datadog / Sentry）": "Bloquear dominios de telemetría de terceros (Datadog / Sentry)",
+  "默认关闭。开启后在主机 DNS 与代理规则层拦截纯第三方遥测域名，保存设置后生效；核心业务域名始终放行。": "Desactivado por defecto. Al activarlo y guardar los ajustes, bloquea solo dominios de telemetría de terceros en el DNS del anfitrión y en las reglas del proxy; los dominios principales siempre quedan permitidos.",
+  "核心 API": "API principal",
+  "第三方遥测": "Telemetría de terceros",
+  "已拦截 {0}": "Bloqueados {0}",
+  "其他域名": "Otros dominios",
+  "放行 {0} · 已拦截 {1}": "Permitidos {0} · Bloqueados {1}",
+  "放行 {0}": "Permitidos {0}",
+  "环境运行并联网后显示 DNS 域名观测": "La observabilidad de dominios DNS aparece cuando el entorno está en ejecución y conectado",
+  "暂无已记录的出站域名": "Aún no se han registrado dominios salientes"
 }

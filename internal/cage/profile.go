@@ -57,6 +57,9 @@ func (c Config) Fingerprint() string {
 	if c.TLSClientHelloSplit {
 		h.Write([]byte("\ntls_client_hello_split=1"))
 	}
+	if c.BlockThirdPartyTelemetry {
+		h.Write([]byte("\nblock_third_party_telemetry=1"))
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 

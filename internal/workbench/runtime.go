@@ -753,7 +753,7 @@ func untrackedBaseBuild(profile string) map[string]string {
 // endpoints than the saved settings (the environment's DoH list and the node
 // resolvers).
 func proxyDNSOutdated(p managedproxy.Store, cfg cage.Config) bool {
-	return !slices.Equal(p.CoreDNS(), cfg.DNSEndpoints()) || !slices.Equal(p.NodeResolvers(), cfg.BootstrapEndpoints())
+	return !slices.Equal(p.CoreDNS(), cfg.DNSEndpoints()) || !slices.Equal(p.NodeResolvers(), cfg.BootstrapEndpoints()) || p.BlockThirdPartyTelemetry != cfg.BlockThirdPartyTelemetry
 }
 
 var (
@@ -777,6 +777,7 @@ func (s *Server) needsProxyPreflight(old, candidate cage.Config, p managedproxy.
 func (s *Server) startCandidateProxy(ctx context.Context, p managedproxy.Store, candidate cage.Config, prefs Preferences) (*managedproxy.PreflightProxy, error) {
 	p.GuestDNS = candidate.DNSEndpoints()
 	p.BootstrapDNS = candidate.BootstrapEndpoints()
+	p.BlockThirdPartyTelemetry = candidate.BlockThirdPartyTelemetry
 	return startPreflightProxy(ctx, s.profile, p, prefs.EgressInterface)
 }
 

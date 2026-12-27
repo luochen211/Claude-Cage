@@ -52,7 +52,7 @@ func proxyCommand(command, profile string, cfg cage.Config) error {
 		_ = closeManagedGates(profile)
 		return err
 	}
-	if managedproxy.BindingMatches(filepath.Join(managedproxy.Dir(profile), "config.yaml"), name) && managedproxy.Running(context.Background(), profile, p) {
+	if p.BlockThirdPartyTelemetry == cfg.BlockThirdPartyTelemetry && managedproxy.BindingMatches(filepath.Join(managedproxy.Dir(profile), "config.yaml"), name) && managedproxy.Running(context.Background(), profile, p) {
 		return nil
 	}
 	if err = closeManagedGates(profile); err != nil {
@@ -60,6 +60,7 @@ func proxyCommand(command, profile string, cfg cage.Config) error {
 	}
 	p.Revision = managedproxy.Token()
 	p.GuestDNS, p.BootstrapDNS = cfg.DNSEndpoints(), cfg.BootstrapEndpoints()
+	p.BlockThirdPartyTelemetry = cfg.BlockThirdPartyTelemetry
 	cfg.ProxyRevision = p.Revision
 	if err = p.Save(profile); err != nil {
 		return err

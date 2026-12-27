@@ -44,11 +44,12 @@ type gateCommand struct {
 	ExpectedEpoch uint64 `json:"expected_epoch,omitempty"`
 	Configuration string `json:"configuration,omitempty"`
 
-	Action   string        `json:"action"`
-	Fault    bool          `json:"fault,omitempty"`
-	Reason   string        `json:"reason,omitempty"`
-	Report   *SafetyReport `json:"report,omitempty"`
-	ReportID string        `json:"report_id,omitempty"`
+	Action                   string        `json:"action"`
+	Fault                    bool          `json:"fault,omitempty"`
+	BlockThirdPartyTelemetry bool          `json:"block_third_party_telemetry,omitempty"`
+	Reason                   string        `json:"reason,omitempty"`
+	Report                   *SafetyReport `json:"report,omitempty"`
+	ReportID                 string        `json:"report_id,omitempty"`
 }
 
 // StartGateControl publishes an authenticated Unix endpoint in host-private
@@ -130,6 +131,10 @@ func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(),
 		}
 		if r.Method == http.MethodPost && r.URL.Path == "/browser-proxy" {
 			serveBrowserProxy(w, r, gate)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/egress-observability" {
+			_ = json.NewEncoder(w).Encode(gate.EgressObservability())
 			return
 		}
 		var operationError error
@@ -220,6 +225,27 @@ func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(),
 				}
 			case "close":
 				gate.Close(command.Reason)
+			case "telemetry-policy":
+				loadedCfg, err := Load(configPath)
+				if err == nil {
+					err = loadedCfg.RequireManagedProxy(filepath.Dir(configPath))
+				}
+				if err == nil {
+					gate.mu.Lock()
+					expectedCfg := gate.config
+					gate.mu.Unlock()
+					expectedCfg.BlockThirdPartyTelemetry = command.BlockThirdPartyTelemetry
+					if !reflect.DeepEqual(loadedCfg, expectedCfg) {
+						err = errors.New("遥测拦截配置与当前运行配置不一致，请先保存设置并重启环境")
+					}
+				}
+				if err != nil {
+					operationError = err
+				} else if err := loadedCfg.RecordRunningAt(instanceDir); err != nil {
+					operationError = err
+				} else {
+					gate.SetBlockThirdPartyTelemetry(command.BlockThirdPartyTelemetry)
+				}
 			default:
 				w.WriteHeader(400)
 				return
@@ -437,4 +463,48 @@ func (c *GateClient) Close(ctx context.Context, reason string) (GateStatus, erro
 }
 func (c *GateClient) SyncProxyRevision(ctx context.Context) (GateStatus, error) {
 	return c.request(ctx, &gateCommand{Action: "proxy-revision"})
+}
+
+func (c *GateClient) SetTelemetryPolicy(ctx context.Context, block bool) (GateStatus, error) {
+	return c.request(ctx, &gateCommand{Action: "telemetry-policy", BlockThirdPartyTelemetry: block})
+}
+
+func (c *GateClient) EgressObservability(ctx context.Context) (EgressObservabilitySnapshot, error) {
+	var snap EgressObservabilitySnapshot
+	transport := c.transport()
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("gate redirect refused") }}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://cage/egress-observability", nil)
+	if err != nil {
+		return snap, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.record.Token)
+	resp, err := client.Do(req)
+	if err != nil {
+		var op *net.OpError
+		if ctx.Err() == nil && errors.As(err, &op) && op.Op == "dial" && !op.Timeout() && !errors.Is(op, os.ErrPermission) {
+			if _, statErr := os.Lstat(c.record.Socket); errors.Is(statErr, os.ErrNotExist) || usererror.ConnectionRefused(op) {
+				return snap, ErrGateNotListening
+			}
+		}
+		return snap, errors.New("无法连接 VM 外网络门槛控制器")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		var message struct {
+			Error string `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&message)
+		if message.Error == "" {
+			message.Error = "网络门槛操作被拒绝"
+		}
+		return snap, errors.New(message.Error)
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 128<<10)).Decode(&snap) != nil || snap.RunID != c.record.RunID || snap.Policy != SafetyPolicyVersion {
+		return EgressObservabilitySnapshot{}, errors.New("网络门槛状态不属于当前运行实例")
+	}
+	if snap.Domains == nil {
+		snap.Domains = []EgressDomainStat{}
+	}
+	return snap, nil
 }

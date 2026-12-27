@@ -536,10 +536,13 @@ func (n *nodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ctx = context.WithValue(ctx, nodeDNSKey{}, nodeDNSAuthorization{epoch: epoch, permit: permit})
-		ans, err := n.raw.ExchangeDNS(ctx, &q)
+		ans, _, blocked, err := n.raw.resolveDNSWithPolicy(ctx, &q, n.parent.observability, n.parent.BlockThirdPartyTelemetry())
 		if err != nil || ctx.Err() != nil || !n.current(permit) || !n.gateOpen(epoch) {
 			http.Error(w, "DNS unavailable", 502)
 			return
+		}
+		if blocked {
+			n.parent.recordTelemetryBlocked()
 		}
 		// Older relays did not distinguish UDP from TCP. They still need
 		// a complete, compressed answer for TCP retries.

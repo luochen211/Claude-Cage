@@ -40,6 +40,7 @@ func TestAppCloneIndependentFirstRun(t *testing.T) {
 	s.profile = root
 	s.preferences.EgressInterface = "test-interface"
 	s.preferences.TLSClientHelloSplit = true
+	s.preferences.BlockThirdPartyTelemetry = true
 	s.preferences.InstallTLS12Compat = true
 	s.preferences.HostTools = true
 	s.preferences.Workspace = root
@@ -130,7 +131,7 @@ func TestAppCloneIndependentFirstRun(t *testing.T) {
 			continue
 		}
 		var saved Preferences
-		if readErr != nil || json.Unmarshal(prefs, &saved) != nil || saved.EgressInterface != "test-interface" || !saved.TLSClientHelloSplit || !saved.InstallTLS12Compat || saved.Workspace != "" || saved.HostTools || saved.HostPluginsOff != desktopclient.HostCommandsPlugin || !saved.AutoLanguage {
+		if readErr != nil || json.Unmarshal(prefs, &saved) != nil || saved.EgressInterface != "test-interface" || !saved.TLSClientHelloSplit || !saved.BlockThirdPartyTelemetry || !saved.InstallTLS12Compat || saved.Workspace != "" || saved.HostTools || saved.HostPluginsOff != desktopclient.HostCommandsPlugin || !saved.AutoLanguage {
 			t.Fatal("wrong proxy settings or inherited permissions")
 		}
 		cfg, err := cage.Load(filepath.Join(child, "config.json"))

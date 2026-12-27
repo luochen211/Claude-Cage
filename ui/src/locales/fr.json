@@ -4159,5 +4159,17 @@
   "无法保存远程主机配置": "Impossible d’enregistrer la configuration des hôtes distants",
   "远程主机配置未能保存，现有文件保持不变": "La configuration des hôtes distants n’a pas été enregistrée ; le fichier reste inchangé",
   "远程主机配置已不存在": "La configuration de l’hôte distant n’existe plus",
-  "最多保存 100 台远程主机": "100 hôtes distants au maximum peuvent être enregistrés"
+  "最多保存 100 台远程主机": "100 hôtes distants au maximum peuvent être enregistrés",
+  "出站域名观测（无内容解密）": "Observabilité des domaines sortants (sans déchiffrement)",
+  "仅统计 DNS 域名、分类与次数，不解密 HTTPS 内容，不拦截 Anthropic / Claude 核心域名。": "Comptabilise uniquement les domaines DNS, leurs catégories et leurs occurrences, sans déchiffrer le contenu HTTPS ni bloquer les domaines principaux Anthropic / Claude.",
+  "拦截第三方遥测域名（Datadog / Sentry）": "Bloquer les domaines de télémétrie tiers (Datadog / Sentry)",
+  "默认关闭。开启后在主机 DNS 与代理规则层拦截纯第三方遥测域名，保存设置后生效；核心业务域名始终放行。": "Désactivé par défaut. Une fois activé et enregistré, bloque uniquement les domaines de télémétrie tiers au niveau du DNS hôte et des règles proxy ; les domaines principaux restent toujours autorisés.",
+  "核心 API": "API principale",
+  "第三方遥测": "Télémétrie tierce",
+  "已拦截 {0}": "Bloqués {0}",
+  "其他域名": "Autres domaines",
+  "放行 {0} · 已拦截 {1}": "Autorisés {0} · Bloqués {1}",
+  "放行 {0}": "Autorisés {0}",
+  "环境运行并联网后显示 DNS 域名观测": "L'observabilité des domaines DNS s'affiche une fois l'environnement démarré et connecté",
+  "暂无已记录的出站域名": "Aucun domaine sortant enregistré pour le moment"
 }

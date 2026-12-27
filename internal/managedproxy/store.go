@@ -89,8 +89,9 @@ type Store struct {
 	ExitPolicies map[string]exitpolicy.Policy `json:"exit_policies,omitempty"`
 	// GuestDNS and BootstrapDNS copy the Cage DNS settings when a route is
 	// applied, so a core restarted from this store keeps using them.
-	GuestDNS     []string `json:"guest_dns,omitempty"`
-	BootstrapDNS []string `json:"bootstrap_dns,omitempty"`
+	GuestDNS                 []string `json:"guest_dns,omitempty"`
+	BootstrapDNS             []string `json:"bootstrap_dns,omitempty"`
+	BlockThirdPartyTelemetry bool     `json:"block_third_party_telemetry,omitempty"`
 
 	validatePending bool
 }
@@ -610,7 +611,13 @@ func (s Store) runtimeWithSocket(socketPath string) ([]byte, error) {
 		return targets[id]
 	}
 	auth := []string{"cage:" + s.Auth}
-	rules := []string{"IN-USER,cage," + Group}
+	rules := make([]string, 0, len(thirdPartyTelemetryDomainSuffixes)+2)
+	if s.BlockThirdPartyTelemetry {
+		for _, suffix := range thirdPartyTelemetryDomainSuffixes {
+			rules = append(rules, "DOMAIN-SUFFIX,"+suffix+",REJECT")
+		}
+	}
+	rules = append(rules, "IN-USER,cage,"+Group)
 	for _, src := range s.Sources {
 		for _, n := range src.Nodes {
 			if blocked[n.ID] != "" || n.NeedsRelay() {
@@ -629,6 +636,23 @@ func (s Store) runtimeWithSocket(socketPath string) ([]byte, error) {
 	// protocol and TLS setup into the node's displayed HTTP latency.
 	config["unified-delay"] = true
 	return yaml.Marshal(config)
+}
+
+var thirdPartyTelemetryDomainSuffixes = []string{
+	"datadoghq.com",
+	"browser-intake-us5-datadoghq.com",
+	"browser-intake-datadoghq.com",
+	"browser-intake-us3-datadoghq.com",
+	"browser-intake-eu1-datadoghq.com",
+	"browser-intake-ap1-datadoghq.com",
+	"sentry.io",
+}
+
+// ThirdPartyTelemetryDomainSuffixes returns a copy of the canonical pure
+// third-party telemetry domain suffixes. Protected Anthropic and Claude core
+// domains are never included here.
+func ThirdPartyTelemetryDomainSuffixes() []string {
+	return append([]string(nil), thirdPartyTelemetryDomainSuffixes...)
 }
 
 func routeHasIPv6Server(route []string, nodes map[string]map[string]any) bool {

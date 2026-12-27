@@ -27,15 +27,16 @@ const (
 var ErrGateClosed = errors.New("Cage 外网未放行，请在工作台完成关键检查")
 
 type GateCounters struct {
-	TCPDenied     uint64 `json:"tcp_denied"`
-	UDPDenied     uint64 `json:"udp_denied"`
-	IPv6Denied    uint64 `json:"ipv6_denied"`
-	PrivateDenied uint64 `json:"private_denied"`
-	DNSDenied     uint64 `json:"dns_denied"`
-	ProbeTCP      uint64 `json:"probe_tcp"`
-	ProbeDNS      uint64 `json:"probe_dns"`
-	FaultTCP      uint64 `json:"fault_tcp"`
-	FaultDNS      uint64 `json:"fault_dns"`
+	TCPDenied        uint64 `json:"tcp_denied"`
+	UDPDenied        uint64 `json:"udp_denied"`
+	IPv6Denied       uint64 `json:"ipv6_denied"`
+	PrivateDenied    uint64 `json:"private_denied"`
+	DNSDenied        uint64 `json:"dns_denied"`
+	TelemetryBlocked uint64 `json:"telemetry_blocked,omitempty"`
+	ProbeTCP         uint64 `json:"probe_tcp"`
+	ProbeDNS         uint64 `json:"probe_dns"`
+	FaultTCP         uint64 `json:"fault_tcp"`
+	FaultDNS         uint64 `json:"fault_dns"`
 }
 
 type GateStatus struct {
@@ -65,6 +66,7 @@ type EgressGate struct {
 	config                            Config
 	mu                                sync.Mutex
 	raw, diagnostic, failedDiagnostic *Egress
+	observability                     *EgressObservability
 	state                             GateStatus
 	lastDNSStart                      time.Time
 	epoch                             uint64
@@ -99,6 +101,7 @@ func NewEgressGate(cfg Config) (*EgressGate, error) {
 		return nil, err
 	}
 	g := &EgressGate{config: cfg, raw: raw, diagnostic: diagnostic, failedDiagnostic: failed,
+		observability: raw.observability,
 		epochContext: ctx, cancel: cancel, connections: make(map[*gateConn]struct{}),
 		state: GateStatus{Policy: SafetyPolicyVersion, RunID: hex.EncodeToString(id[:]), Configuration: cfg.Fingerprint(), Mode: GateClosed, Reason: "等待关键检查"}}
 	// DoH pools must obey revocation too; only this private transport can dial
@@ -427,6 +430,51 @@ func (g *EgressGate) dialDNS(ctx context.Context, network, addr string) (net.Con
 	return g.track(c, epoch)
 }
 
+// BlockThirdPartyTelemetry reports whether pure third-party telemetry DNS
+// blocking is currently enabled on this gate.
+func (g *EgressGate) BlockThirdPartyTelemetry() bool {
+	if g == nil || g.raw == nil {
+		return false
+	}
+	return g.raw.BlockThirdPartyTelemetry()
+}
+
+// SetBlockThirdPartyTelemetry updates the third-party telemetry DNS blocking
+// switch on this gate without revoking active connections.
+func (g *EgressGate) SetBlockThirdPartyTelemetry(block bool) {
+	g.mu.Lock()
+	g.config.BlockThirdPartyTelemetry = block
+	if g.raw != nil {
+		g.raw.SetBlockThirdPartyTelemetry(block)
+	}
+	fp := g.config.Fingerprint()
+	g.state.Configuration = fp
+	if g.state.Report != nil {
+		r := *g.state.Report
+		r.Configuration = fp
+		g.state.Report = &r
+	}
+	g.mu.Unlock()
+}
+
+func (g *EgressGate) recordTelemetryBlocked() {
+	g.mu.Lock()
+	g.state.Counters.TelemetryBlocked++
+	g.mu.Unlock()
+}
+
+// EgressObservability returns a read-only metadata snapshot of observed guest
+// DNS domains along with the gate identity and current telemetry policy.
+func (g *EgressGate) EgressObservability() EgressObservabilitySnapshot {
+	snap := g.observability.Snapshot()
+	g.mu.Lock()
+	snap.RunID = g.state.RunID
+	snap.Policy = g.state.Policy
+	snap.BlockThirdPartyTelemetry = g.config.BlockThirdPartyTelemetry
+	g.mu.Unlock()
+	return snap
+}
+
 func (g *EgressGate) ExchangeDNS(ctx context.Context, query *dns.Msg) (*dns.Msg, error) {
 	ctx, done, epoch, err := g.operation(ctx, false)
 	if err != nil {
@@ -437,9 +485,12 @@ func (g *EgressGate) ExchangeDNS(ctx context.Context, query *dns.Msg) (*dns.Msg,
 	}
 	defer done()
 	started := time.Now()
-	r, upstream, err := g.raw.resolveDNS(ctx, query)
+	r, upstream, blocked, err := g.raw.resolveDNSWithPolicy(ctx, query, g.observability, g.BlockThirdPartyTelemetry())
 	g.mu.Lock()
 	valid := g.validLocked(epoch)
+	if valid && blocked {
+		g.state.Counters.TelemetryBlocked++
+	}
 	// A late timeout must not undo recovery already observed on a newer
 	// query. The fixed diagnostic probe uses a separate pool and no vote.
 	if valid && upstream && ctx.Err() == nil && started.After(g.lastDNSStart) {

@@ -155,6 +155,7 @@ export function SettingsPanel({
     if (!copy.location_ipinfo_fallback) delete copy.location_ipinfo_fallback;
     if (!copy.location_ip2location_fallback) delete copy.location_ip2location_fallback;
     if (!copy.auto_dismiss_host_terminals) delete copy.auto_dismiss_host_terminals;
+    if (!copy.block_third_party_telemetry) delete copy.block_third_party_telemetry;
     return JSON.stringify(copy);
   };
   const changed = settingsSnapshot(draft) !== settingsSnapshot(current);
@@ -169,6 +170,7 @@ export function SettingsPanel({
     "auto_timezone",
     "auto_language",
     "exit_policy",
+    "block_third_party_telemetry",
   ].some((k) =>
     k === "exit_policy"
       ? JSON.stringify(canonicalExitPolicy(draft[k])) !==
@@ -378,6 +380,8 @@ export function SettingsPanel({
                   onDirty={setProxyDirty}
                   status={status}
                   onConfirm={onConfirm}
+                  blockThirdPartyTelemetry={Boolean(draft.block_third_party_telemetry)}
+                  onBlockThirdPartyTelemetryChange={(next) => update("block_third_party_telemetry", next)}
                   onApplied={async () => {
                     setProbe(null);
                     const applied = await api("/settings");

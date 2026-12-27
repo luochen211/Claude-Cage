@@ -37,6 +37,11 @@ type Preferences struct {
 	// full TLS 1.3 / post-quantum handshakes intact for proxy chains that drop
 	// large initial writes with EOF. Off by default.
 	TLSClientHelloSplit bool `json:"tls_client_hello_split,omitempty"`
+	// BlockThirdPartyTelemetry blocks known third-party telemetry domains
+	// (such as Datadog and Sentry) at the host DNS and proxy rule layers without
+	// TLS MITM or decryption. Protected Anthropic/Claude domains are never
+	// blocked. Off by default.
+	BlockThirdPartyTelemetry bool `json:"block_third_party_telemetry,omitempty"`
 	// LocationIPInfoFallback lets ipinfo.io receive the measured exit IP
 	// after the five default location providers all fail. Off by default; its
 	// answer counts at country level only.

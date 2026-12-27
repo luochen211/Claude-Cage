@@ -99,7 +99,18 @@ function usageLabel(raw) {
     .filter(Boolean)
     .join(" · ");
 }
-export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupState, initializing = false, importing = false, importedExitID = "" }) {
+export function ProxySettings({
+  status,
+  onApplied,
+  onConfirm,
+  onDirty,
+  onSetupState,
+  initializing = false,
+  importing = false,
+  importedExitID = "",
+  blockThirdPartyTelemetry = false,
+  onBlockThirdPartyTelemetryChange = null,
+}) {
   const tr = useTranslation();
   const windowVisible = useWindowVisibility();
   const [proxy, setProxy] = useState(null),
@@ -120,6 +131,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
     [fastest, setFastest] = useState(""),
     [nodeEdit, setNodeEdit] = useState({}),
     [connections, setConnections] = useState({ connections: [] }),
+    [observability, setObservability] = useState(null),
     [logs, setLogs] = useState([]),
     [port, setPort] = useState(""),
     [rates, setRates] = useState(null);
@@ -195,9 +207,13 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
           if (!cancelled) setLogs(result.lines);
         }
         if (wantConnections) {
-          const result = await api("/proxy/connections"),
-            now = Date.now();
+          const [result, obsResult] = await Promise.all([
+            api("/proxy/connections"),
+            api("/proxy/egress-observability").catch(() => null),
+          ]);
+          const now = Date.now();
           if (cancelled) return;
+          if (obsResult) setObservability(obsResult);
           if (result.connected === null) {
             latest.current = null;
             setRates(null);
@@ -2580,6 +2596,69 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
               <p className="proxy-empty">{tr("暂无活动连接")}</p>
             )}
           </div>
+          <section className="proxy-observability" aria-label={tr("出站域名观测（无内容解密）")}>
+            <div className="proxy-observability-header">
+              <strong>{tr("出站域名观测（无内容解密）")}</strong>
+              <small>{tr("仅统计 DNS 域名、分类与次数，不解密 HTTPS 内容，不拦截 Anthropic / Claude 核心域名。")}</small>
+            </div>
+            {onBlockThirdPartyTelemetryChange && (
+              <label className="settings-row settings-switch-row proxy-observability-toggle">
+                <span className="settings-row-copy">
+                  <strong>{tr("拦截第三方遥测域名（Datadog / Sentry）")}</strong>
+                  <small>{tr("默认关闭。开启后在主机 DNS 与代理规则层拦截纯第三方遥测域名，保存设置后生效；核心业务域名始终放行。")}</small>
+                </span>
+                <input
+                  role="switch"
+                  type="checkbox"
+                  disabled={busy}
+                  checked={Boolean(blockThirdPartyTelemetry)}
+                  onChange={(e) => onBlockThirdPartyTelemetryChange(e.target.checked)}
+                />
+              </label>
+            )}
+            <div className="proxy-metrics proxy-observability-metrics">
+              <span>
+                {tr("核心 API") + " "}
+                <strong>{observability?.supported ? (observability.totals?.core_api?.allowed ?? 0) : "—"}</strong>
+              </span>
+              <span>
+                {tr("第三方遥测") + " "}
+                <strong>{observability?.supported ? (observability.totals?.telemetry?.allowed ?? 0) : "—"}</strong>
+                <small>{tr("已拦截 {0}", observability?.supported ? (observability.totals?.telemetry?.blocked ?? 0) : "—")}</small>
+              </span>
+              <span>
+                {tr("其他域名") + " "}
+                <strong>{observability?.supported ? (observability.totals?.other?.allowed ?? 0) : "—"}</strong>
+              </span>
+            </div>
+            <div className="proxy-node-list">
+              {(observability?.domains ?? []).map((item) => (
+                <div className="proxy-connection" key={item.domain}>
+                  <span>
+                    {item.domain}
+                    <small>
+                      {item.category === "core_api"
+                        ? tr("核心 API")
+                        : item.category === "telemetry"
+                          ? tr("第三方遥测")
+                          : tr("其他域名")}
+                    </small>
+                  </span>
+                  <small>
+                    {item.blocked_count > 0
+                      ? tr("放行 {0} · 已拦截 {1}", item.allowed_count, item.blocked_count)
+                      : tr("放行 {0}", item.allowed_count)}
+                  </small>
+                </div>
+              ))}
+              {!observability?.supported && (
+                <p className="proxy-empty">{tr("环境运行并联网后显示 DNS 域名观测")}</p>
+              )}
+              {observability?.supported && (observability.domains?.length ?? 0) === 0 && (
+                <p className="proxy-empty">{tr("暂无已记录的出站域名")}</p>
+              )}
+            </div>
+          </section>
         </>
       )}
       {tab === "diagnostics" && !initializing && diagnosticsContent}

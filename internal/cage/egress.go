@@ -42,6 +42,8 @@ type Egress struct {
 	public           netguard.Policy
 	connect          proxy.ContextDialer
 	splitClientHello bool
+	blockTelemetry   atomic.Bool
+	observability    *EgressObservability
 }
 
 // The SOCKS handshake runs on our socket so TCP half-close remains available
@@ -124,7 +126,9 @@ func NewEgress(c Config) (*Egress, error) {
 		dnsURLs:          c.DNSEndpoints(),
 		connect:          &net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second},
 		splitClientHello: c.TLSClientHelloSplit,
+		observability:    NewEgressObservability(),
 	}
+	e.blockTelemetry.Store(c.BlockThirdPartyTelemetry)
 	e.client = &http.Client{
 		Timeout: 20 * time.Second,
 		Transport: &http.Transport{
@@ -316,15 +320,38 @@ func (e *Egress) DialContext(ctx context.Context, network, addr string) (net.Con
 	return e.wrapConn(&bufferedConn{Conn: conn, reader: r}), nil
 }
 
+// Observability returns the read-only DNS domain observability store attached
+// to this Egress instance.
+func (e *Egress) Observability() *EgressObservability {
+	return e.observability
+}
+
+// BlockThirdPartyTelemetry reports whether pure third-party telemetry DNS
+// blocking is enabled on this Egress instance.
+func (e *Egress) BlockThirdPartyTelemetry() bool {
+	return e.blockTelemetry.Load()
+}
+
+// SetBlockThirdPartyTelemetry updates the third-party telemetry DNS blocking
+// policy on this Egress instance.
+func (e *Egress) SetBlockThirdPartyTelemetry(block bool) {
+	e.blockTelemetry.Store(block)
+}
+
 // ExchangeDNS forwards DNS wire messages over HTTPS via the same upstream.
 // It never calls the host resolver, even when the upstream fails.
 func (e *Egress) ExchangeDNS(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
-	r, _, err := e.resolveDNS(ctx, q)
+	r, _, _, err := e.resolveDNS(ctx, q)
 	return r, err
 }
 
 // Only an upstream exchange supplies evidence about the DoH transport.
-func (e *Egress) resolveDNS(ctx context.Context, q *dns.Msg) (reply *dns.Msg, upstream bool, err error) {
+func (e *Egress) resolveDNS(ctx context.Context, q *dns.Msg) (reply *dns.Msg, upstream bool, blocked bool, err error) {
+	return e.resolveDNSWithPolicy(ctx, q, e.observability, e.blockTelemetry.Load())
+}
+
+func (e *Egress) resolveDNSWithPolicy(ctx context.Context, q *dns.Msg, obs *EgressObservability, blockTelemetry bool) (reply *dns.Msg, upstream bool, blocked bool, err error) {
+	var observedDomains []string
 	for _, question := range q.Question {
 		// The initial exit policy monitors IPv4. Do not offer an unmeasured
 		// guest IPv6 route; literal IPv6 destinations are denied by Allows too.
@@ -332,14 +359,35 @@ func (e *Egress) resolveDNS(ctx context.Context, q *dns.Msg) (reply *dns.Msg, up
 			r := new(dns.Msg)
 			r.SetReply(q)
 			r.RecursionAvailable = true
-			return r, false, nil
+			return r, false, false, nil
 		}
-		n := strings.ToLower(strings.TrimSuffix(question.Name, "."))
-		if n == "localhost" || strings.HasSuffix(n, ".localhost") || strings.HasSuffix(n, ".internal") || strings.HasSuffix(n, ".local") {
+		n := strings.ToLower(strings.TrimRight(question.Name, "."))
+		if isSyntheticEgressDomain(n) {
 			r := new(dns.Msg)
 			r.SetRcode(q, dns.RcodeNameError)
 			r.RecursionAvailable = true
-			return r, false, nil
+			return r, false, false, nil
+		}
+		norm, valid := NormalizeEgressDomain(n)
+		if !valid {
+			continue
+		}
+		if blockTelemetry && ShouldBlockTelemetryDomain(norm) {
+			if obs != nil {
+				obs.Record(norm, true)
+			}
+			r := new(dns.Msg)
+			r.SetRcode(q, dns.RcodeNameError)
+			r.RecursionAvailable = true
+			return r, false, true, nil
+		}
+		observedDomains = append(observedDomains, norm)
+	}
+	// Record policy-allowed DNS lookup attempts prior to upstream DoH exchange
+	// so observability reflects every non-blocked domain the guest attempted.
+	for _, domain := range observedDomains {
+		if obs != nil {
+			obs.Record(domain, false)
 		}
 	}
 	// RFC 8484 section 4.1: DoH requests should carry ID 0 on the wire while
@@ -348,10 +396,10 @@ func (e *Egress) resolveDNS(ctx context.Context, q *dns.Msg) (reply *dns.Msg, up
 	reqMsg.Id = 0
 	wire, err := reqMsg.Pack()
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	reply, err = e.exchangeDNSWire(ctx, q.Id, wire)
-	return reply, true, err
+	return reply, true, false, err
 }
 
 func (e *Egress) exchangeDNSWire(ctx context.Context, id uint16, wire []byte) (*dns.Msg, error) {
