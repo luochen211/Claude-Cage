@@ -132,21 +132,62 @@ def _data_root(work_home: Path) -> Path:
     return current
 
 
+def _glob_children(root: Path, parent: Path, prefix: str):
+    try:
+        check_safe_path(parent, root)
+    except Refused:
+        return []
+    if not parent.is_dir():
+        return []
+    try:
+        with os.scandir(parent) as it:
+            entries = sorted(it, key=lambda e: e.name)
+    except OSError:
+        return []
+    matches = []
+    for entry in entries:
+        if not entry.name.startswith(prefix):
+            continue
+        try:
+            st = entry.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            continue
+        matches.append((root, Path(entry.path)))
+    return matches
+
+
 def target_paths(work_home: Path, browser_home: Path):
+    data_root = _data_root(work_home)
     return {
         "browser_profile": [
             (browser_home, browser_home / "profile"),
             (browser_home, browser_home / ".mozilla" / "firefox"),
+            (browser_home, browser_home / ".cache" / "mozilla"),
             (browser_home, browser_home / "LoginProfiles"),
             (browser_home, browser_home / "phone-profiles"),
             (browser_home, browser_home / "workbench-state.json"),
+            (browser_home, browser_home / ".config" / "google-chrome"),
+            (browser_home, browser_home / ".cache" / "google-chrome"),
+            (browser_home, browser_home / ".config" / "chromium"),
             (browser_home, browser_home / ".cache" / "chromium"),
+            (browser_home, browser_home / ".local" / "share" / "keyrings"),
         ],
         "claude_code": [
             (work_home, work_home / ".claude"),
             (work_home, work_home / ".claude.json"),
+            (work_home, work_home / ".claude.json.backup"),
+            *_glob_children(work_home, work_home, ".claude.json.backup."),
             (work_home, work_home / ".claude-accounts"),
-            (work_home, _data_root(work_home) / "claude-accounts"),
+            (work_home, data_root / "claude-accounts"),
+            (work_home, data_root / "claude-accounts-removed"),
+            (work_home, data_root / "mobile-cli-identities"),
+            (work_home, data_root / "cli-account-switches"),
+            (work_home, data_root / "cli-channels"),
+            (work_home, work_home / ".config" / "anthropic"),
+            (work_home, work_home / ".cache" / "anthropic"),
+            (work_home, work_home / ".local" / "share" / "anthropic"),
             (work_home, work_home / ".cache" / "claude-cli-nodejs"),
             (work_home, work_home / ".cache" / "claude"),
         ],
@@ -156,6 +197,8 @@ def target_paths(work_home: Path, browser_home: Path):
             (work_home, work_home / ".local" / "share" / "Claude"),
             (work_home, work_home / ".local" / "share" / "desktop-profiles"),
             (work_home, work_home / ".local" / "share" / "keyrings"),
+            (work_home, data_root / "desktop-archives"),
+            (work_home, work_home / ".local" / "state" / "desktop-identities"),
         ],
         "editor_state": [
             (work_home, work_home / ".local" / "share" / "code-server"),
@@ -548,7 +591,18 @@ class DeviceResetter:
         had_partial = False
         self.stop_guest_services()
 
-        for entry in entries:
+        # Restore shallower paths before deeper descendants so restoring a child
+        # (e.g. .local/state/desktop-identities) never pre-creates its parent
+        # (.local/state) and blocks the parent entry from restoring.
+        ordered_entries = [
+            entry
+            for _, entry in sorted(
+                enumerate(entries),
+                key=lambda pair: (len(Path(str(pair[1].get("original", ""))).parts), pair[0]),
+            )
+        ]
+
+        for entry in ordered_entries:
             orig = Path(entry["original"])
             root = self.browser_home if entry.get("root") == "browser" else self.work_home
             stored = batch_dir / entry["stored"]

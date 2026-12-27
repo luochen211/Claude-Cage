@@ -204,15 +204,40 @@ func TestPrepareRebindClearsOnlySelectedLogin(t *testing.T) {
 			firefox := base + "home/.mozilla/firefox/default/"
 			chrome := base + "home/.config/google-chrome/Default/"
 			electron := base + "data/"
+			desktopHome := base + "home/"
 			if desktop == "default" {
 				electron = ".config/Claude/"
+				desktopHome = ""
 			}
 			code := ".local/share/workbench/claude-accounts/" + a.ProfileID + "/config/"
-			logout := []string{firefox + "cookies.sqlite", firefox + "cookies.sqlite-wal", firefox + "sessionstore-backups/recovery.jsonlz4", firefox + "storage/default/https+++accounts.google.com/ls/data.sqlite", chrome + "Network/Cookies", chrome + "Local Storage/leveldb/data", base + "browser-session.pending", base + "browser-authorization.json", electron + "Cookies", electron + "Session Storage/LOG", code + ".credentials.json"}
+			logout := []string{
+				firefox + "cookies.sqlite",
+				firefox + "cookies.sqlite-wal",
+				firefox + "sessionstore-backups/recovery.jsonlz4",
+				firefox + "storage/default/https+++accounts.google.com/ls/data.sqlite",
+				chrome + "Network/Cookies",
+				chrome + "Local Storage/leveldb/data",
+				base + "browser-session.pending",
+				base + "browser-authorization.json",
+				electron + "Cookies",
+				electron + "Session Storage/LOG",
+				electron + "ant-did",
+				electron + "fcache",
+				electron + "anthropic-device-id",
+				electron + "sentry/session.json",
+				electron + "Crashpad/settings.dat",
+				electron + "logs/main.log",
+				electron + "umber-finch",
+				electron + "umber-finch-3/cache.dat",
+				code + ".credentials.json",
+			}
 			if desktop != "default" {
 				logout = append(logout, base+"authorization.json")
 			}
-			keep := []string{firefox + "places.sqlite", firefox + "prefs.js", firefox + "storage/default/moz-extension+++id/ls/data.sqlite", chrome + "Bookmarks", chrome + "History", chrome + "Preferences", electron + "claude-code-sessions/old", electron + "claude_desktop_config.json", code + "projects/project/history.jsonl", code + "settings.json", profiles + list.Accounts[1].ID + "/data/Cookies", ".claude/.credentials.json"}
+			keep := []string{firefox + "places.sqlite", firefox + "prefs.js", firefox + "storage/default/moz-extension+++id/ls/data.sqlite", chrome + "Bookmarks", chrome + "History", chrome + "Preferences", electron + "claude-code-sessions/old", electron + "claude_desktop_config.json", desktopHome + ".local/state/desktop-identities/old-owner", code + "projects/project/history.jsonl", code + "settings.json", profiles + list.Accounts[1].ID + "/data/Cookies", profiles + list.Accounts[1].ID + "/home/.local/state/desktop-identities/other-owner", ".claude/.credentials.json"}
+			if desktop != "default" {
+				keep = append(keep, ".local/state/desktop-identities/default-owner")
+			}
 			for _, name := range append(logout, keep...) {
 				put(name, "unchanged")
 			}

@@ -378,6 +378,13 @@ func TestLinuxAccountDesktopDeleteScript(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	identitiesDir := filepath.Join(targetDir, "home/.local/state/desktop-identities")
+	if err := os.MkdirAll(identitiesDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(identitiesDir, "old-subject"), []byte("uuid"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command("/bin/bash", "-c", linuxAccountDesktop, "--", targetID, "default", "delete", "persistent", "delete")
 	cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin"}
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -385,6 +392,9 @@ func TestLinuxAccountDesktopDeleteScript(t *testing.T) {
 	}
 	if _, err := os.Stat(readonlyFile); !os.IsNotExist(err) {
 		t.Fatal("Desktop application data survived deletion")
+	}
+	if _, err := os.Stat(identitiesDir); !os.IsNotExist(err) {
+		t.Fatal("Desktop identities survived persistent deletion")
 	}
 	for _, rel := range []string{"home/.mozilla/firefox/default", "home/.config/chromium/Default", "home/.local/share/keyrings"} {
 		if data, err := os.ReadFile(filepath.Join(targetDir, rel, "saved")); err != nil || string(data) != "fixture" {
@@ -420,6 +430,7 @@ func TestLinuxAccountDesktopDeleteScript(t *testing.T) {
 		filepath.Join(home, ".cache/Claude"),
 		filepath.Join(home, ".local/share/Claude"),
 		filepath.Join(home, ".local/share/keyrings"),
+		filepath.Join(home, ".local/state/desktop-identities"),
 	}
 	cliDir := filepath.Join(home, ".claude")
 	for _, dir := range append(append([]string{}, defaultDirs...), cliDir) {

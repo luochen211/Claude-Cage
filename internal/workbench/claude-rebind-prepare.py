@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 
 
 def checked(path):
-    if path.resolve() != path:
+    if path.is_symlink() or path.resolve() != path:
         raise ValueError("linked account data")
     return path
 
@@ -80,6 +80,12 @@ def browser(base):
 
 def desktop(profile):
     chromium(profile)
+    for name in ("ant-did", "fcache", "anthropic-device-id", "sentry", "Crashpad", "logs"):
+        remove(profile / name)
+    if checked(profile).is_dir():
+        for entry in profile.iterdir():
+            if entry.name.startswith("umber-finch"):
+                remove(entry)
     forget_fields(profile / "config.json", {"oauth", "auth", "sessionkey", "accesstoken", "refreshtoken"})
 
 
@@ -97,6 +103,8 @@ def main(guest, browser_id, *desktops):
     if browser_id:
         browser(checked(displays / browser_id))
     for instance in desktops:
+        # Keep .local/state/desktop-identities so a follow-up rebind with
+        # import_desktop_history=True can still locate the previous account UUID.
         if instance == "default":
             desktop(home / ".config/Claude")
         elif instance:

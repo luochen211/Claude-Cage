@@ -55,7 +55,7 @@ if [[ $id == default && $scope == delete ]]; then
   if [[ -e /run/systemd/system/desktop-session.service.d/40-account.conf || -e /run/systemd/system/desktop-session.service.d/account-scope ]]; then
     sudo rm -f -- /run/systemd/system/desktop-session.service.d/40-account.conf /run/systemd/system/desktop-session.service.d/account-scope 2>/dev/null || :
   fi
-  for target in "$HOME/.config/Claude" "$HOME/.cache/Claude" "$HOME/.local/share/Claude" "$HOME/.local/share/keyrings"; do
+  for target in "$HOME/.config/Claude" "$HOME/.cache/Claude" "$HOME/.local/share/Claude" "$HOME/.local/share/keyrings" "$HOME/.local/state/desktop-identities"; do
     if [[ -e $target || -L $target ]]; then
       chmod -R u+rwX -- "$target" 2>/dev/null || :
       rm -rf -- "$target"
@@ -81,7 +81,7 @@ if [[ $scope == delete ]]; then
     exec 9>&-
     if [[ $profile == persistent ]]; then
       # Firefox and its keyring in home/ still belong to the account.
-      rm -rf -- "$base/data" "$base/home/.config/Claude" "$base/home/.cache/Claude" "$base/home/.local/share/Claude"
+      rm -rf -- "$base/data" "$base/home/.config/Claude" "$base/home/.cache/Claude" "$base/home/.local/share/Claude" "$base/home/.local/state/desktop-identities"
       rm -f -- "$base/authorization.json" "$base/.authorization-imported.json" "$base/.authorization-import-failed" "$base/.authorization-imported.tmp"
     else
       chmod -R u+rwX -- "$base" 2>/dev/null || :

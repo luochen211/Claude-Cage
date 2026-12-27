@@ -1,6 +1,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest import mock
@@ -225,6 +226,160 @@ class DeviceResetTest(unittest.TestCase):
         self.assertIn(valid_unit, stopped)
         self.assertNotIn(invalid_unit, stopped)
         self.assertIn("browser-session", stopped)
+
+    def test_reset_and_restore_cleans_all_fingerprint_and_telemetry_traces(self):
+        # Use the current workbench data root layout while keeping claude-shared intact.
+        data_root = self.work_home / ".local" / "share" / "workbench"
+        shared_skill = data_root / "claude-shared" / "skills" / "keep.md"
+        shared_skill.parent.mkdir(parents=True, exist_ok=True)
+        shared_skill.write_text("keep-shared", encoding="utf-8")
+
+        seeded = {
+            # claude_desktop device & telemetry traces
+            self.work_home / ".config" / "Claude" / "ant-did": b"did-value",
+            self.work_home / ".config" / "Claude" / "fcache": b"fcache-value",
+            self.work_home / ".config" / "Claude" / "sentry" / "session.json": b'{"id":"s1"}',
+            self.work_home / ".config" / "Claude" / "umber-finch": b"uf-file",
+            self.work_home / ".config" / "Claude" / "umber-finch-3" / "state.bin": b"uf3-dir",
+            self.work_home / ".config" / "Claude" / "Local State": b'{"os_crypt":{}}',
+            self.work_home / ".config" / "Claude" / "anthropic-device-id": b"dev-123",
+            self.work_home / ".local" / "share" / "keyrings" / "login.keyring": b"keyring-secret",
+            data_root / "desktop-archives" / "default-old" / ".config" / "Claude" / "ant-did": b"archived-did",
+            data_root / "desktop-archives" / "default-old" / ".config" / "Claude" / "Local State": b"archived-ls",
+            data_root / "desktop-archives" / "default-old" / ".config" / "Claude" / "sentry" / "scope.json": b"archived-sentry",
+            data_root / "desktop-archives" / "default-old" / ".config" / "Claude" / "umber-finch-3": b"archived-uf",
+            self.work_home / ".local" / "state" / "desktop-identities" / ("c" * 64): b"00000000-0000-0000-0000-000000000001",
+            # claude_code backups, removed accounts, CLI state & anthropic XDG dirs
+            self.work_home / ".claude.json.backup": b'{"userID":"bak"}',
+            self.work_home / ".claude.json.backup.1700000001": b'{"userID":"bak1"}',
+            self.work_home / ".claude.json.backup.1700000002": b'{"userID":"bak2"}',
+            data_root / "claude-accounts-removed" / ("d" * 24) / "config" / ".claude.json": b'{"userID":"removed"}',
+            data_root / "mobile-cli-identities" / "session-1": b'{"account":"old"}',
+            data_root / "cli-account-switches" / "switch-1" / "receipt.json": b'{"id":"sw1"}',
+            data_root / "cli-channels" / "conn-1" / "state.json": b'{"state":"open"}',
+            self.work_home / ".config" / "anthropic" / "anthropic-device-id": b"cli-dev-id",
+            self.work_home / ".cache" / "anthropic" / "cache.bin": b"cli-cache",
+            self.work_home / ".local" / "share" / "anthropic" / "telemetry.json": b'{"t":1}',
+            # browser_profile additional browser caches, configs & keyrings
+            self.browser_home / "profile" / "Local State": b'{"browser":"ls"}',
+            self.browser_home / ".cache" / "mozilla" / "firefox" / "cache2": b"ff-cache",
+            self.browser_home / ".config" / "google-chrome" / "Local State": b'{"chrome":"ls"}',
+            self.browser_home / ".cache" / "google-chrome" / "Default" / "Cache": b"gc-cache",
+            self.browser_home / ".config" / "chromium" / "Local State": b'{"chromium":"ls"}',
+            self.browser_home / ".local" / "share" / "keyrings" / "browser.keyring": b"browser-keyring",
+            # system_traces sibling inside .local/state alongside desktop-identities
+            self.work_home / ".local" / "state" / "shell.state": b"shell-state",
+        }
+        for path, content in seeded.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+
+        res = self.resetter.reset({
+            "items": ["browser_profile", "claude_code", "claude_desktop", "system_traces"],
+            "irreversible": False,
+            "rotate_os": False,
+        })
+        self.assertEqual(res["status"], "ok")
+        self.assertTrue(res["batch_id"])
+        for path in seeded:
+            self.assertFalse(path.exists(), f"expected cleaned path to be removed: {path}")
+        self.assertEqual(shared_skill.read_text(encoding="utf-8"), "keep-shared")
+        self.assertTrue((self.work_home / "my-project" / "main.go").exists())
+
+        # Verify list_batches() and inspect() work when recovery batches exist.
+        batches = self.resetter.list_batches()
+        self.assertEqual(len(batches), 1)
+        self.assertEqual(batches[0]["id"], res["batch_id"])
+        self.assertEqual(
+            set(batches[0]["item_ids"]),
+            {"browser_profile", "claude_code", "claude_desktop", "system_traces"},
+        )
+        self.assertGreater(batches[0]["bytes"], 0)
+        inv_with_batch = self.resetter.inspect()
+        self.assertEqual(len(inv_with_batch["batches"]), 1)
+        self.assertEqual(inv_with_batch["batches"][0]["id"], res["batch_id"])
+
+        restored = self.resetter.restore(res["batch_id"])
+        self.assertEqual(restored["status"], "ok")
+        for path, content in seeded.items():
+            self.assertTrue(path.exists(), f"expected path to be restored: {path}")
+            self.assertEqual(path.read_bytes(), content)
+        self.assertEqual(shared_skill.read_text(encoding="utf-8"), "keep-shared")
+        self.assertEqual(self.resetter.list_batches(), [])
+
+    def test_claude_desktop_and_system_traces_restore_without_parent_child_conflict(self):
+        # Case 1: desktop-identities is the only entry under .local/state.
+        identity_file = self.work_home / ".local" / "state" / "desktop-identities" / ("e" * 64)
+        identity_file.parent.mkdir(parents=True, exist_ok=True)
+        identity_file.write_text("00000000-0000-0000-0000-000000000002", encoding="utf-8")
+
+        res = self.resetter.reset({
+            "items": ["claude_desktop", "system_traces"],
+            "irreversible": False,
+            "rotate_os": False,
+        })
+        self.assertEqual(res["status"], "ok")
+        self.assertFalse((self.work_home / ".local" / "state").exists())
+
+        restored = self.resetter.restore(res["batch_id"])
+        self.assertEqual(restored["status"], "ok")
+        self.assertEqual(identity_file.read_text(encoding="utf-8"), "00000000-0000-0000-0000-000000000002")
+        self.assertEqual(self.resetter.list_batches(), [])
+
+        # Case 2: cleaning only claude_desktop removes desktop-identities without removing .local/state siblings.
+        sibling = self.work_home / ".local" / "state" / "keep-sibling.log"
+        sibling.write_text("stay", encoding="utf-8")
+        res_desktop_only = self.resetter.reset({
+            "items": ["claude_desktop"],
+            "irreversible": True,
+            "rotate_os": False,
+        })
+        self.assertEqual(res_desktop_only["status"], "ok")
+        self.assertFalse(identity_file.exists())
+        self.assertEqual(sibling.read_text(encoding="utf-8"), "stay")
+
+    def test_legacy_cage_symlink_and_backup_glob_symlink_safety(self):
+        # Simulate relocated layout where .local/share/cage -> workbench is a legacy symlink
+        # and a stray symlink matches .claude.json.backup.*.
+        share = self.work_home / ".local" / "share"
+        workbench = share / "workbench"
+        legacy_cage = share / "cage"
+        if legacy_cage.exists():
+            shutil.rmtree(legacy_cage)
+        (workbench / "claude-accounts-removed" / ("a" * 24)).mkdir(parents=True)
+        (workbench / "claude-accounts-removed" / ("a" * 24) / "state").write_text("old", encoding="utf-8")
+        (workbench / "desktop-archives" / "default-1").mkdir(parents=True)
+        (workbench / "desktop-archives" / "default-1" / "ant-did").write_text("did", encoding="utf-8")
+        shared_skill = workbench / "claude-shared" / "skills" / "keep.md"
+        shared_skill.parent.mkdir(parents=True)
+        shared_skill.write_text("keep", encoding="utf-8")
+
+        outside = Path(self.tmp.name) / "outside-backup-target.txt"
+        outside.write_text("do-not-delete", encoding="utf-8")
+        real_backup = self.work_home / ".claude.json.backup.1700000009"
+        real_backup.write_text('{"real":true}', encoding="utf-8")
+        link_backup = self.work_home / ".claude.json.backup.symlink"
+        try:
+            os.symlink("workbench", legacy_cage, target_is_directory=True)
+            os.symlink(outside, link_backup)
+        except OSError as exc:
+            if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+                self.skipTest("creating symlinks on Windows requires Developer Mode or SeCreateSymbolicLinkPrivilege (WinError 1314)")
+            raise
+
+        res = self.resetter.reset({
+            "items": ["claude_code", "claude_desktop"],
+            "irreversible": False,
+            "rotate_os": False,
+        })
+        self.assertEqual(res["status"], "ok")
+        self.assertFalse(real_backup.exists())
+        self.assertFalse((workbench / "claude-accounts-removed").exists())
+        self.assertFalse((workbench / "desktop-archives").exists())
+        self.assertTrue(outside.exists())
+        self.assertEqual(outside.read_text(encoding="utf-8"), "do-not-delete")
+        self.assertTrue(legacy_cage.is_symlink())
+        self.assertEqual(shared_skill.read_text(encoding="utf-8"), "keep")
 
 
 if __name__ == "__main__":
