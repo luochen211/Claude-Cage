@@ -155,6 +155,10 @@ export function SettingsPanel({
     if (!copy.location_ipinfo_fallback) delete copy.location_ipinfo_fallback;
     if (!copy.location_ip2location_fallback) delete copy.location_ip2location_fallback;
     if (!copy.auto_dismiss_host_terminals) delete copy.auto_dismiss_host_terminals;
+    if (!copy.cli_disable_telemetry) delete copy.cli_disable_telemetry;
+    if (!copy.cli_disable_error_reporting) delete copy.cli_disable_error_reporting;
+    if (!copy.cli_disable_growthbook) delete copy.cli_disable_growthbook;
+    if (!copy.cli_disable_nonessential_traffic) delete copy.cli_disable_nonessential_traffic;
     return JSON.stringify(copy);
   };
   const changed = settingsSnapshot(draft) !== settingsSnapshot(current);
@@ -867,6 +871,41 @@ export function SettingsPanel({
                     </span>
                     <input type="checkbox" role="switch" checked={Boolean(draft.auto_dismiss_host_terminals)}
                       onChange={(event) => update("auto_dismiss_host_terminals", event.target.checked)} />
+                  </label>
+                </div>
+                <h4>{tr("Claude Code CLI 遥测与非必要流量")}</h4>
+                <div className="settings-card">
+                  <label className="settings-row settings-switch-row">
+                    <span className="settings-row-copy">
+                      <strong>{tr("关闭遥测（DISABLE_TELEMETRY）")}</strong>
+                      <small>{tr("默认关闭。保存后对新启动的会话生效，可能影响 Remote Control。")}</small>
+                    </span>
+                    <input type="checkbox" role="switch" checked={Boolean(draft.cli_disable_telemetry)}
+                      onChange={(event) => update("cli_disable_telemetry", event.target.checked)} />
+                  </label>
+                  <label className="settings-row settings-switch-row">
+                    <span className="settings-row-copy">
+                      <strong>{tr("关闭错误报告（DISABLE_ERROR_REPORTING）")}</strong>
+                      <small>{tr("默认关闭。保存后对新启动的会话生效。")}</small>
+                    </span>
+                    <input type="checkbox" role="switch" checked={Boolean(draft.cli_disable_error_reporting)}
+                      onChange={(event) => update("cli_disable_error_reporting", event.target.checked)} />
+                  </label>
+                  <label className="settings-row settings-switch-row">
+                    <span className="settings-row-copy">
+                      <strong>{tr("关闭 GrowthBook 实验（DISABLE_GROWTHBOOK）")}</strong>
+                      <small>{tr("默认关闭。保存后对新启动的会话生效。")}</small>
+                    </span>
+                    <input type="checkbox" role="switch" checked={Boolean(draft.cli_disable_growthbook)}
+                      onChange={(event) => update("cli_disable_growthbook", event.target.checked)} />
+                  </label>
+                  <label className="settings-row settings-switch-row">
+                    <span className="settings-row-copy">
+                      <strong>{tr("关闭非必要网络流量（CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC）")}</strong>
+                      <small>{tr("默认关闭。保存后对新启动的会话生效，会同时关闭自动更新与反馈。")}</small>
+                    </span>
+                    <input type="checkbox" role="switch" checked={Boolean(draft.cli_disable_nonessential_traffic)}
+                      onChange={(event) => update("cli_disable_nonessential_traffic", event.target.checked)} />
                   </label>
                 </div>
                 <h4>{tr("键盘习惯")}</h4>

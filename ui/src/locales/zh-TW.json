@@ -4159,5 +4159,13 @@
   "无法保存远程主机配置": "無法儲存遠端主機設定",
   "远程主机配置未能保存，现有文件保持不变": "遠端主機設定未能儲存，現有檔案保持不變",
   "远程主机配置已不存在": "遠端主機設定已不存在",
-  "最多保存 100 台远程主机": "最多儲存 100 台遠端主機"
+  "最多保存 100 台远程主机": "最多儲存 100 台遠端主機",
+  "Claude Code CLI 遥测与非必要流量": "Claude Code CLI 遙測與非必要流量",
+  "关闭遥测（DISABLE_TELEMETRY）": "關閉遙測（DISABLE_TELEMETRY）",
+  "默认关闭。保存后对新启动的会话生效，可能影响 Remote Control。": "預設關閉。儲存後對新啟動的工作階段生效，可能影響 Remote Control。",
+  "关闭错误报告（DISABLE_ERROR_REPORTING）": "關閉錯誤報告（DISABLE_ERROR_REPORTING）",
+  "默认关闭。保存后对新启动的会话生效。": "預設關閉。儲存後對新啟動的工作階段生效。",
+  "关闭 GrowthBook 实验（DISABLE_GROWTHBOOK）": "關閉 GrowthBook 實驗（DISABLE_GROWTHBOOK）",
+  "关闭非必要网络流量（CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC）": "關閉非必要網路流量（CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC）",
+  "默认关闭。保存后对新启动的会话生效，会同时关闭自动更新与反馈。": "預設關閉。儲存後對新啟動的工作階段生效，會同時關閉自動更新與回饋。"
 }

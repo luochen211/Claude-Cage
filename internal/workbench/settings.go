@@ -163,7 +163,21 @@ func proposedSettings(input Settings, old cage.Config, profile string) (cage.Con
 	if input.ExitPolicy == (cage.ExitPolicy{}) {
 		input.ExitPolicy = old.ExitPolicy
 	}
-	c := cage.Config{ProxyURL: old.ProxyURL, ProxyRevision: old.ProxyRevision, DNSURL: input.DNSURL, DNS: cage.NewDNSOptions(input.DNSFallbackURLs, input.DNSBootstrapURLs, input.DNSPublicFallback), TLSClientHelloSplit: input.TLSClientHelloSplit, Timezone: input.Timezone, Locale: input.Locale, BrowserLanguage: input.BrowserLanguage, ExitPolicy: input.ExitPolicy.Normalized()}
+	c := cage.Config{
+		ProxyURL:                      old.ProxyURL,
+		ProxyRevision:                 old.ProxyRevision,
+		DNSURL:                        input.DNSURL,
+		DNS:                           cage.NewDNSOptions(input.DNSFallbackURLs, input.DNSBootstrapURLs, input.DNSPublicFallback),
+		TLSClientHelloSplit:           input.TLSClientHelloSplit,
+		CLIDisableTelemetry:           input.CLIDisableTelemetry,
+		CLIDisableErrorReporting:      input.CLIDisableErrorReporting,
+		CLIDisableGrowthBook:          input.CLIDisableGrowthBook,
+		CLIDisableNonessentialTraffic: input.CLIDisableNonessentialTraffic,
+		Timezone:                      input.Timezone,
+		Locale:                        input.Locale,
+		BrowserLanguage:               input.BrowserLanguage,
+		ExitPolicy:                    input.ExitPolicy.Normalized(),
+	}
 	if err := c.Validate(); err != nil {
 		return c, input.Preferences, err
 	}
@@ -200,6 +214,32 @@ func proposedSettings(input Settings, old cage.Config, profile string) (cage.Con
 		p.Workspace = workspace
 	}
 	return c, p, nil
+}
+
+// sameEnvironmentConfig compares fields whose changes require restarting or
+// re-validating the environment, ignoring hot-applied CLI telemetry switches.
+func sameEnvironmentConfig(a, b cage.Config) bool {
+	a.CLIDisableTelemetry, b.CLIDisableTelemetry = false, false
+	a.CLIDisableErrorReporting, b.CLIDisableErrorReporting = false, false
+	a.CLIDisableGrowthBook, b.CLIDisableGrowthBook = false, false
+	a.CLIDisableNonessentialTraffic, b.CLIDisableNonessentialTraffic = false, false
+	return a == b
+}
+
+func cliTelemetryPreferencesChanged(a, b Preferences) bool {
+	return a.CLIDisableTelemetry != b.CLIDisableTelemetry ||
+		a.CLIDisableErrorReporting != b.CLIDisableErrorReporting ||
+		a.CLIDisableGrowthBook != b.CLIDisableGrowthBook ||
+		a.CLIDisableNonessentialTraffic != b.CLIDisableNonessentialTraffic
+}
+
+func cliTelemetryConfig(p Preferences) cage.Config {
+	return cage.Config{
+		CLIDisableTelemetry:           p.CLIDisableTelemetry,
+		CLIDisableErrorReporting:      p.CLIDisableErrorReporting,
+		CLIDisableGrowthBook:          p.CLIDisableGrowthBook,
+		CLIDisableNonessentialTraffic: p.CLIDisableNonessentialTraffic,
+	}
 }
 
 // mountableEnvironmentDir refuses an environment directory Lima cannot share

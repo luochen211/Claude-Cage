@@ -87,8 +87,36 @@ def config_directory(base):
     return Path.home() / ".claude" if base.name == DEFAULT else base / "config"
 
 
+CLAUDE_ENV_PATH = Path("/etc/workbench/claude-env")
+CLAUDE_ENV_KEYS = frozenset((
+    "DISABLE_TELEMETRY",
+    "DISABLE_ERROR_REPORTING",
+    "DISABLE_GROWTHBOOK",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+))
+
+
+def read_claude_env(path=None):
+    if not sys.platform.startswith("linux"):
+        return {}
+    target = CLAUDE_ENV_PATH if path is None else Path(path)
+    try:
+        with open(target, "r", encoding="utf-8") as stream:
+            raw = stream.read(65536)
+    except OSError:
+        return {}
+    result = {}
+    for line in raw.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key in CLAUDE_ENV_KEYS and value:
+            result[key] = value
+    return result
+
+
 def cli_environment(base):
     env = os.environ.copy()
+    for key, value in read_claude_env().items():
+        env.setdefault(key, value)
     # Executing the real binary must never recurse into the terminal's claude shim.
     path = [p for p in env.get("PATH", os.defpath).split(os.pathsep) if p and p != SHIM]
     env["PATH"] = os.pathsep.join([str(Path.home() / ".local/bin"), *path])

@@ -833,7 +833,7 @@ func (s *Server) applyWithOptions(v savedProfile, validate, saveStaticDraft bool
 	}
 	wasReady := vmAlive(s.profile, s.environmentDir())
 	s.mu.Unlock()
-	changed := old != v.Config || oldPrefs.AutoTimezone != v.Preferences.AutoTimezone || oldPrefs.AutoLanguage != v.Preferences.AutoLanguage
+	changed := !sameEnvironmentConfig(old, v.Config) || oldPrefs.AutoTimezone != v.Preferences.AutoTimezone || oldPrefs.AutoLanguage != v.Preferences.AutoLanguage
 	oldEgress := oldPrefs.EgressInterface
 	newEgress := v.Preferences.EgressInterface
 	if newEgress != "" && newEgress != oldEgress {
@@ -1000,10 +1000,22 @@ func (s *Server) applyWithOptions(v savedProfile, validate, saveStaticDraft bool
 			return fmt.Errorf("设置已保存，但浏览器暂时未能应用默认网站，请恢复连接后重试：%w", err)
 		}
 	}
+	if !changed && (ready || wasReady) && cliTelemetryPreferencesChanged(oldPrefs, v.Preferences) {
+		ctx, cancel := s.controlContext()
+		defer cancel()
+		if err = s.applyGuestClaudeEnv(ctx, v.Preferences); err != nil {
+			return fmt.Errorf("设置已保存，但客机暂时未能更新 CLI 遥测环境变量，请恢复连接后重试：%w", err)
+		}
+	}
 	if pendingStaticDraftErr != nil {
 		return staticDraftPendingError{fmt.Errorf("已保存待验证的静态 IP 基准（%s），外网保持关闭。待代理恢复后请重新检测联网，实时出口、国家与隔离检查全部通过前不会放行外网：%w", v.Config.ExitPolicy.IP, pendingStaticDraftErr)}
 	}
 	return nil
+}
+
+func (s *Server) applyGuestClaudeEnv(ctx context.Context, prefs Preferences) error {
+	_, err := s.guest(ctx, cliTelemetryConfig(prefs).ClaudeEnvUpdateScript())
+	return err
 }
 
 func (s *Server) networkMonitorBlockedReason() string {

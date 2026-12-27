@@ -173,11 +173,22 @@ def merged_settings(user, profile):
     return result
 
 
+# Non-routing telemetry/traffic toggles that never select a provider or
+# upstream destination; changing them must not invalidate --resume HMACs.
+TELEMETRY_ENV_KEYS = frozenset((
+    "DISABLE_TELEMETRY",
+    "DISABLE_ERROR_REPORTING",
+    "DISABLE_GROWTHBOOK",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+))
+
+
 def route_values(env):
-    return {k: v for k, v in env.items() if k.startswith(("ANTHROPIC_", "CLAUDE_"))
+    return {k: v for k, v in env.items() if k not in TELEMETRY_ENV_KEYS and (
+            k.startswith(("ANTHROPIC_", "CLAUDE_"))
             or k.lower() in ("https_proxy", "http_proxy", "all_proxy", "no_proxy", "node_extra_ca_certs",
                              "ssl_cert_file", "ssl_cert_dir", "node_tls_reject_unauthorized",
-                             "home", "xdg_config_home", "appdata", "userprofile")}
+                             "home", "xdg_config_home", "appdata", "userprofile"))}
 
 
 def windows_registry_settings():

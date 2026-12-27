@@ -432,11 +432,43 @@ printf 'Cage tool packages are ready; applying browser and editor components.\n'
 `
 }
 
+// ClaudeEnvContent returns the enabled standard Claude Code CLI environment
+// lines for /etc/workbench/claude-env. When all switches are off it returns an
+// empty string.
+func (c Config) ClaudeEnvContent() string {
+	var b strings.Builder
+	if c.CLIDisableTelemetry {
+		b.WriteString("DISABLE_TELEMETRY=1\n")
+	}
+	if c.CLIDisableErrorReporting {
+		b.WriteString("DISABLE_ERROR_REPORTING=1\n")
+	}
+	if c.CLIDisableGrowthBook {
+		b.WriteString("DISABLE_GROWTHBOOK=1\n")
+	}
+	if c.CLIDisableNonessentialTraffic {
+		b.WriteString("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1\n")
+	}
+	return b.String()
+}
+
+// ClaudeEnvUpdateScript returns a shell script that atomically replaces
+// /etc/workbench/claude-env with the currently enabled standard variables (or
+// an empty file when none are enabled).
+func (c Config) ClaudeEnvUpdateScript() string {
+	return "set -euo pipefail\n" +
+		"sudo install -d -m 0755 /etc/workbench\n" +
+		"printf '%s' " + shellescape.Quote(c.ClaudeEnvContent()) + " | sudo tee /etc/workbench/.claude-env.tmp >/dev/null\n" +
+		"sudo chmod 0644 /etc/workbench/.claude-env.tmp\n" +
+		"sudo mv -f /etc/workbench/.claude-env.tmp /etc/workbench/claude-env\n"
+}
+
 func (c Config) EnvironmentScript() string {
 	env := fmt.Sprintf("CAGE_TZ=%s\nCAGE_LOCALE=%s\nexport BROWSER_LANG=%s\n", shellescape.Quote(c.Timezone), shellescape.Quote(c.Locale), shellescape.Quote(c.BrowserLanguage))
 	if theme := os.Getenv(GuestThemeEnv); theme == "light" || theme == "dark" {
 		env += fmt.Sprintf("GUEST_THEME=%s\n", shellescape.Quote(theme))
 	}
+	env += fmt.Sprintf("WORKBENCH_CLAUDE_ENV=%s\n", shellescape.Quote(c.ClaudeEnvContent()))
 	return env + guestEnv
 }
 

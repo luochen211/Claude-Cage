@@ -673,6 +673,10 @@ func (s *Server) proposedWithOptions(w http.ResponseWriter, r *http.Request) (sa
 	input.LocationIPInfoFallback = s.preferences.LocationIPInfoFallback
 	input.LocationIP2LocationFallback = s.preferences.LocationIP2LocationFallback
 	input.AutoDismissHostTerminals = s.preferences.AutoDismissHostTerminals
+	input.CLIDisableTelemetry = s.preferences.CLIDisableTelemetry
+	input.CLIDisableErrorReporting = s.preferences.CLIDisableErrorReporting
+	input.CLIDisableGrowthBook = s.preferences.CLIDisableGrowthBook
+	input.CLIDisableNonessentialTraffic = s.preferences.CLIDisableNonessentialTraffic
 	input.EgressInterface = s.preferences.EgressInterface
 	s.mu.Unlock()
 	// Clients predating the DNS options keep the saved ones.
@@ -811,7 +815,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	previous := s.preferences
 	s.mu.Unlock()
-	if err == nil && old == v.Config && previous.AutoTimezone == v.Preferences.AutoTimezone && previous.AutoLanguage == v.Preferences.AutoLanguage && previous.Workspace != v.Preferences.Workspace {
+	if err == nil && sameEnvironmentConfig(old, v.Config) && !cliTelemetryPreferencesChanged(previous, v.Preferences) && previous.AutoTimezone == v.Preferences.AutoTimezone && previous.AutoLanguage == v.Preferences.AutoLanguage && previous.Workspace != v.Preferences.Workspace {
 		kind = "project"
 	}
 	s.launchRequest(w, r, kind, func() error {
@@ -837,6 +841,10 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
 	// saved with it do. Without it a restored switch is written back while
 	// the environment keeps running with the other setting.
 	v.Config.TLSClientHelloSplit = v.Preferences.TLSClientHelloSplit
+	v.Config.CLIDisableTelemetry = v.Preferences.CLIDisableTelemetry
+	v.Config.CLIDisableErrorReporting = v.Preferences.CLIDisableErrorReporting
+	v.Config.CLIDisableGrowthBook = v.Preferences.CLIDisableGrowthBook
+	v.Config.CLIDisableNonessentialTraffic = v.Preferences.CLIDisableNonessentialTraffic
 	s.launchRequest(w, r, "restore", func() error {
 		if err := s.apply(v, false); err != nil {
 			return err

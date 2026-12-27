@@ -95,6 +95,16 @@ if [ -r /etc/workbench/environment ]; then
   done < /etc/workbench/environment
   unset env_key env_value
 fi
+if [ -r /etc/workbench/claude-env ]; then
+  while IFS='=' read -r env_key env_value || [ -n "$env_key" ]; do
+    case $env_key in
+      DISABLE_TELEMETRY|DISABLE_ERROR_REPORTING|DISABLE_GROWTHBOOK|CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC)
+        [ -n "$env_value" ] && export "$env_key=$env_value"
+        ;;
+    esac
+  done < /etc/workbench/claude-env
+  unset env_key env_value
+fi
 # PulseAudio clients find the shared server in the system client configuration.
 if [ "${PULSE_SERVER:-}" = unix:/run/audio-output/native ]; then
   unset PULSE_SERVER

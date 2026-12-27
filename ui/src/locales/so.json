@@ -4159,5 +4159,13 @@
   "无法保存远程主机配置": "Lama kaydin karo habaynta host-yada fog",
   "远程主机配置未能保存，现有文件保持不变": "Habaynta host-yada fog lama kaydin; faylka hadda waa sidiisii",
   "远程主机配置已不存在": "Habaynta host-ka fog ma jirto mar dambe",
-  "最多保存 100 台远程主机": "Waxaa la kaydin karaa ugu badnaan 100 host oo fog"
+  "最多保存 100 台远程主机": "Waxaa la kaydin karaa ugu badnaan 100 host oo fog",
+  "Claude Code CLI 遥测与非必要流量": "Telemetry iyo taraafikada aan lagama maarmaanka ahayn ee Claude Code CLI",
+  "关闭遥测（DISABLE_TELEMETRY）": "Demi telemetry (DISABLE_TELEMETRY)",
+  "默认关闭。保存后对新启动的会话生效，可能影响 Remote Control。": "Sida caadiga ah waa dansan yahay. Marka la kaydiyo wuxuu u shaqeeyaa fadhiyada cusub, wuxuuna saameyn karaa Remote Control.",
+  "关闭错误报告（DISABLE_ERROR_REPORTING）": "Demi warbixinta khaladaadka (DISABLE_ERROR_REPORTING)",
+  "默认关闭。保存后对新启动的会话生效。": "Sida caadiga ah waa dansan yahay. Marka la kaydiyo wuxuu u shaqeeyaa fadhiyada cusub.",
+  "关闭 GrowthBook 实验（DISABLE_GROWTHBOOK）": "Demi tijaabooyinka GrowthBook (DISABLE_GROWTHBOOK)",
+  "关闭非必要网络流量（CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC）": "Demi taraafikada shabakadda ee aan lagama maarmaanka ahayn (CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC)",
+  "默认关闭。保存后对新启动的会话生效，会同时关闭自动更新与反馈。": "Sida caadiga ah waa dansan yahay. Marka la kaydiyo wuxuu u shaqeeyaa fadhiyada cusub, sidoo kale wuxuu demiyaa cusboonaysiinta otomaatiga ah iyo jawaab-celinta."
 }

@@ -4159,5 +4159,13 @@
   "无法保存远程主机配置": "Impossible d’enregistrer la configuration des hôtes distants",
   "远程主机配置未能保存，现有文件保持不变": "La configuration des hôtes distants n’a pas été enregistrée ; le fichier reste inchangé",
   "远程主机配置已不存在": "La configuration de l’hôte distant n’existe plus",
-  "最多保存 100 台远程主机": "100 hôtes distants au maximum peuvent être enregistrés"
+  "最多保存 100 台远程主机": "100 hôtes distants au maximum peuvent être enregistrés",
+  "Claude Code CLI 遥测与非必要流量": "Télémétrie et trafic non essentiel de Claude Code CLI",
+  "关闭遥测（DISABLE_TELEMETRY）": "Désactiver la télémétrie (DISABLE_TELEMETRY)",
+  "默认关闭。保存后对新启动的会话生效，可能影响 Remote Control。": "Désactivé par défaut. S'applique aux nouvelles sessions après enregistrement et peut affecter Remote Control.",
+  "关闭错误报告（DISABLE_ERROR_REPORTING）": "Désactiver les rapports d'erreur (DISABLE_ERROR_REPORTING)",
+  "默认关闭。保存后对新启动的会话生效。": "Désactivé par défaut. S'applique aux nouvelles sessions après enregistrement.",
+  "关闭 GrowthBook 实验（DISABLE_GROWTHBOOK）": "Désactiver les expériences GrowthBook (DISABLE_GROWTHBOOK)",
+  "关闭非必要网络流量（CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC）": "Désactiver le trafic réseau non essentiel (CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC)",
+  "默认关闭。保存后对新启动的会话生效，会同时关闭自动更新与反馈。": "Désactivé par défaut. S'applique aux nouvelles sessions après enregistrement et désactive également les mises à jour automatiques et les retours."
 }

@@ -37,6 +37,14 @@ type Config struct {
 	// TLSClientHelloSplit is loaded from workbench.json beside this file so
 	// older versions with DisallowUnknownFields on config.json stay compatible.
 	TLSClientHelloSplit bool `json:"-"`
+	// CLIDisable* preferences are loaded from workbench.json beside this file
+	// so older versions with DisallowUnknownFields on config.json stay
+	// compatible. They are hot-applied to /etc/workbench/claude-env without
+	// changing the VM fingerprint.
+	CLIDisableTelemetry           bool `json:"-"`
+	CLIDisableErrorReporting      bool `json:"-"`
+	CLIDisableGrowthBook          bool `json:"-"`
+	CLIDisableNonessentialTraffic bool `json:"-"`
 }
 
 func DefaultConfig() Config {
@@ -66,20 +74,31 @@ func Load(path string) (Config, error) {
 	if c.DNS, err = loadDNSOptions(filepath.Dir(path)); err != nil {
 		return c, err
 	}
-	c.TLSClientHelloSplit = loadTLSClientHelloSplit(filepath.Dir(path))
+	wbPrefs := loadWorkbenchPreferences(filepath.Dir(path))
+	c.TLSClientHelloSplit = wbPrefs.TLSClientHelloSplit
+	c.CLIDisableTelemetry = wbPrefs.CLIDisableTelemetry
+	c.CLIDisableErrorReporting = wbPrefs.CLIDisableErrorReporting
+	c.CLIDisableGrowthBook = wbPrefs.CLIDisableGrowthBook
+	c.CLIDisableNonessentialTraffic = wbPrefs.CLIDisableNonessentialTraffic
 	c.GuestProfile, err = guestprofile.Load(filepath.Dir(path))
 	return c, err
 }
 
-func loadTLSClientHelloSplit(dir string) bool {
-	var prefs struct {
-		TLSClientHelloSplit bool `json:"tls_client_hello_split"`
-	}
+type workbenchSidecarPreferences struct {
+	TLSClientHelloSplit           bool `json:"tls_client_hello_split"`
+	CLIDisableTelemetry           bool `json:"cli_disable_telemetry"`
+	CLIDisableErrorReporting      bool `json:"cli_disable_error_reporting"`
+	CLIDisableGrowthBook          bool `json:"cli_disable_growthbook"`
+	CLIDisableNonessentialTraffic bool `json:"cli_disable_nonessential_traffic"`
+}
+
+func loadWorkbenchPreferences(dir string) workbenchSidecarPreferences {
+	var prefs workbenchSidecarPreferences
 	data, err := os.ReadFile(filepath.Join(dir, "workbench.json"))
 	if err != nil || len(data) > 1<<20 || json.Unmarshal(data, &prefs) != nil {
-		return false
+		return workbenchSidecarPreferences{}
 	}
-	return prefs.TLSClientHelloSplit
+	return prefs
 }
 
 func (c Config) Validate() error {

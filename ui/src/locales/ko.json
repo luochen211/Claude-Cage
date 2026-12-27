@@ -4159,5 +4159,13 @@
   "无法保存远程主机配置": "원격 호스트 설정을 저장할 수 없습니다",
   "远程主机配置未能保存，现有文件保持不变": "원격 호스트 설정을 저장하지 못했습니다. 기존 파일은 그대로입니다",
   "远程主机配置已不存在": "원격 호스트 설정이 더 이상 존재하지 않습니다",
-  "最多保存 100 台远程主机": "원격 호스트는 최대 100개까지 저장할 수 있습니다"
+  "最多保存 100 台远程主机": "원격 호스트는 최대 100개까지 저장할 수 있습니다",
+  "Claude Code CLI 遥测与非必要流量": "Claude Code CLI 텔레메트리 및 비필수 트래픽",
+  "关闭遥测（DISABLE_TELEMETRY）": "텔레메트리 끄기 (DISABLE_TELEMETRY)",
+  "默认关闭。保存后对新启动的会话生效，可能影响 Remote Control。": "기본값은 꺼짐입니다. 저장 후 새로 시작하는 세션에 적용되며 Remote Control에 영향을 줄 수 있습니다.",
+  "关闭错误报告（DISABLE_ERROR_REPORTING）": "오류 보고 끄기 (DISABLE_ERROR_REPORTING)",
+  "默认关闭。保存后对新启动的会话生效。": "기본값은 꺼짐입니다. 저장 후 새로 시작하는 세션에 적용됩니다.",
+  "关闭 GrowthBook 实验（DISABLE_GROWTHBOOK）": "GrowthBook 실험 끄기 (DISABLE_GROWTHBOOK)",
+  "关闭非必要网络流量（CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC）": "비필수 네트워크 트래픽 끄기 (CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC)",
+  "默认关闭。保存后对新启动的会话生效，会同时关闭自动更新与反馈。": "기본값은 꺼짐입니다. 저장 후 새로 시작하는 세션에 적용되며 자동 업데이트와 피드백도 함께 꺼집니다."
 }

@@ -106,6 +106,71 @@ with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"HOME":
 	}
 }
 
+func TestMobileCLIIdentityToleratesTelemetryToggles(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 unavailable")
+	}
+	probe := `
+import json, os, sys, tempfile, uuid
+from pathlib import Path
+from unittest.mock import patch
+
+ns = {"__name__": "identity_test"}
+exec(compile(sys.stdin.read(), "mobile_cli_identity.py", "exec"), ns)
+
+# Non-routing telemetry toggles must never enter route_values, while real routing keys still do.
+sample = {
+    "DISABLE_TELEMETRY": "1",
+    "DISABLE_ERROR_REPORTING": "1",
+    "DISABLE_GROWTHBOOK": "1",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "ANTHROPIC_BASE_URL": "https://proxy.example.invalid",
+    "CLAUDE_CODE_OAUTH_TOKEN": "tok",
+    "CLAUDE_CONFIG_DIR": "/tmp/cfg",
+}
+rv = ns["route_values"](sample)
+for k in ("DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING", "DISABLE_GROWTHBOOK", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"):
+    assert k not in rv, f"telemetry var leaked into route_values: {k}"
+for k in ("ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"):
+    assert rv.get(k) == sample[k], f"routing var missing from route_values: {k}"
+
+# Toggling all 4 telemetry env vars between turns must not invalidate --resume HMAC binding.
+with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"HOME": directory, "ACCOUNT_SUBJECT": "b" * 64}, clear=True):
+    home = Path(directory)
+    os.environ["ProgramFiles"] = str(home / "Program Files")
+    managed = Path(os.environ["ProgramFiles"]) / "ClaudeCode" if os.name == "nt" else home / "managed"
+    managed.mkdir(parents=True)
+    config = home / ".claude"
+    config.mkdir()
+    (config / "settings.json").write_text(json.dumps({"theme": "dark"}))
+    original_path = Path
+    ns["Path"] = lambda value: managed if str(value) == "/etc/claude-code" else original_path(value)
+    ns["Path"].home = lambda: home
+    sid = str(uuid.uuid4())
+    def helper_main(args, *, mobile_settings_fd, verify_mobile):
+        verify_mobile({"plan": "pro"})
+        return 0
+    helper = {"profile": lambda account: account, "cli_environment": lambda base: dict(os.environ), "main": helper_main}
+    def turn(resume):
+        with tempfile.TemporaryFile() as snapshot, patch.object(ns["runpy"], "run_path", return_value=helper):
+            args = ["--setting-sources", "user", "--resume" if resume else "--session-id", sid]
+            ns["official_turn"]("unused", "default", args, snapshot, sid, resume)
+    turn(False)
+    for key in ("DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING", "DISABLE_GROWTHBOOK", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"):
+        os.environ[key] = "1"
+    turn(True)
+    for key in ("DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING", "DISABLE_GROWTHBOOK", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"):
+        os.environ.pop(key, None)
+    turn(True)
+`
+	cmd := exec.Command(python, "-I", "-c", probe)
+	cmd.Stdin = strings.NewReader(mobileCLIIdentity)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("telemetry toggle mobile identity compatibility: %v\n%s", err, output)
+	}
+}
+
 // Exercise an actual saved transcript across two isolated API destinations.
 // CCS is optional; point CAGE_TEST_CCS at a real CCS install for that subtest.
 func TestMobileCLIHistoryStaysAtBoundProvider(t *testing.T) {

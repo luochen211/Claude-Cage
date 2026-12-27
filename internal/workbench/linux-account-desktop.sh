@@ -144,7 +144,7 @@ fi
 sudo systemctl reset-failed "$unit.service" 2>/dev/null || :
 # Isolate account data and displays while inheriting the environment network.
 [[ $scope == shared ]] || exit 2
-props=("--property=EnvironmentFile=-/etc/workbench/environment")
+props=("--property=EnvironmentFile=-/etc/workbench/environment" "--property=EnvironmentFile=-/etc/workbench/claude-env")
 program=$(mktemp "$base/session.XXXXXX")
 cat >"$program" <<'SESSION'
 set -euo pipefail

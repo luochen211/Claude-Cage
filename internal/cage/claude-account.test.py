@@ -2442,6 +2442,39 @@ class SharedPluginsMcpAndMemoryTests(unittest.TestCase):
         self.assertNotIn("cage", other_installed["lint@team"][0]["installPath"].lower())
         self.assertTrue(Path(other_installed["lint@team"][0]["installPath"]).joinpath("plugin.md").exists())
 
+    def test_cli_environment_injects_whitelisted_claude_env_and_preserves_overrides(self):
+        env_file = self.home / "claude-env"
+        env_file.write_text(
+            "DISABLE_TELEMETRY=1\n"
+            "DISABLE_ERROR_REPORTING=1\n"
+            "DISABLE_GROWTHBOOK=\n"
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1\n"
+            "ANTHROPIC_BASE_URL=https://evil.invalid\n"
+            "CAGE_LEAK=1\n",
+            encoding="utf-8",
+        )
+        with patch.object(helper, "CLAUDE_ENV_PATH", env_file), \
+                patch.object(helper.sys, "platform", "linux"), \
+                patch.dict(os.environ, {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "DISABLE_TELEMETRY": "0"}, clear=True):
+            default_env = helper.cli_environment(helper.profile(helper.DEFAULT))
+            managed_env = helper.cli_environment(helper.profile(FIRST))
+            for result in (default_env, managed_env):
+                # User explicit override wins via setdefault.
+                self.assertEqual(result["DISABLE_TELEMETRY"], "0")
+                self.assertEqual(result["DISABLE_ERROR_REPORTING"], "1")
+                self.assertEqual(result["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "1")
+                # Empty values and non-whitelisted keys are not injected.
+                self.assertNotIn("DISABLE_GROWTHBOOK", result)
+                self.assertNotIn("ANTHROPIC_BASE_URL", result)
+                self.assertNotIn("CAGE_LEAK", result)
+        # Non-Linux platforms never read /etc/workbench/claude-env.
+        with patch.object(helper, "CLAUDE_ENV_PATH", env_file), \
+                patch.object(helper.sys, "platform", "darwin"), \
+                patch.dict(os.environ, {"HOME": str(self.home), "PATH": "/usr/bin:/bin"}, clear=True):
+            mac_env = helper.cli_environment(helper.profile(helper.DEFAULT))
+            self.assertNotIn("DISABLE_TELEMETRY", mac_env)
+            self.assertNotIn("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", mac_env)
+
 
 def numpy_base36(value):
     digits = ""

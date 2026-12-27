@@ -48,6 +48,19 @@ type Preferences struct {
 	// started from a host terminal once its process exits normally. Off by
 	// default; a stop, disconnect or lock keeps the ended tab listed.
 	AutoDismissHostTerminals bool `json:"auto_dismiss_host_terminals,omitempty"`
+	// CLIDisableTelemetry exports DISABLE_TELEMETRY=1 for Claude Code CLI in
+	// the guest. Off by default; enabling it may affect Remote Control.
+	CLIDisableTelemetry bool `json:"cli_disable_telemetry,omitempty"`
+	// CLIDisableErrorReporting exports DISABLE_ERROR_REPORTING=1 for Claude
+	// Code CLI in the guest. Off by default.
+	CLIDisableErrorReporting bool `json:"cli_disable_error_reporting,omitempty"`
+	// CLIDisableGrowthBook exports DISABLE_GROWTHBOOK=1 for Claude Code CLI in
+	// the guest. Off by default.
+	CLIDisableGrowthBook bool `json:"cli_disable_growthbook,omitempty"`
+	// CLIDisableNonessentialTraffic exports
+	// CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 for Claude Code CLI in the
+	// guest, also disabling automatic updates and feedback. Off by default.
+	CLIDisableNonessentialTraffic bool `json:"cli_disable_nonessential_traffic,omitempty"`
 	// EgressInterface is the host NIC the proxy core binds to. Empty means
 	// automatic selection. Save the picker's selection, which is the
 	// interface name plus a local identity check for tunnels only.

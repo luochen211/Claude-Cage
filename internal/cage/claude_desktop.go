@@ -171,6 +171,7 @@ User=cage
 WorkingDirectory=/home/cage
 Environment=HOME=/home/cage
 EnvironmentFile=/etc/workbench/environment
+EnvironmentFile=-/etc/workbench/claude-env
 RuntimeDirectory=desktop-session
 RuntimeDirectoryMode=0700
 ExecStart=/usr/local/libexec/service-log /usr/local/libexec/claude-desktop-session

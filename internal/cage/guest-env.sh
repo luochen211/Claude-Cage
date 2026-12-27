@@ -25,6 +25,10 @@ sudo install -d -m 0755 /etc/workbench
 printf 'TZ=%s\nLANG=%s\nLC_ALL=%s\nBROWSER=/usr/local/bin/xdg-open\n' "$CAGE_TZ" "$CAGE_LOCALE" "$CAGE_LOCALE" | sudo tee /etc/workbench/environment >/dev/null
 # Only the browser service reads its interface language.
 printf 'BROWSER_LANG=%s\n' "$BROWSER_LANG" | sudo tee /etc/workbench/browser.env >/dev/null
+# Optional standard Claude Code CLI environment variables; empty when all switches are off.
+printf '%s' "${WORKBENCH_CLAUDE_ENV:-}" | sudo tee /etc/workbench/.claude-env.tmp >/dev/null
+sudo chmod 0644 /etc/workbench/.claude-env.tmp
+sudo mv -f /etc/workbench/.claude-env.tmp /etc/workbench/claude-env
 sudo update-locale "LANG=$CAGE_LOCALE" "LC_ALL=$CAGE_LOCALE"
 set -a
 . /etc/workbench/environment
