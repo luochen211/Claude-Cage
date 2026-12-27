@@ -17,10 +17,31 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
 
+func TestSnapAutomaticCPUs(t *testing.T) {
+	for _, tc := range []struct{ raw, want int }{
+		{-1, 1}, {0, 1}, {1, 1},
+		{2, 2}, {3, 2},
+		{4, 4}, {5, 4},
+		{6, 6}, {7, 6},
+		{8, 8}, {9, 8}, {10, 8}, {11, 8},
+		{12, 12}, {14, 12}, {15, 12},
+		{16, 16}, {18, 16}, {19, 16},
+		{20, 20}, {22, 20}, {23, 20},
+		{24, 24}, {31, 24},
+		{32, 32}, {47, 32},
+		{48, 48}, {63, 48},
+		{64, 64}, {96, 64}, {128, 64},
+	} {
+		if got := snapAutomaticCPUs(tc.raw); got != tc.want {
+			t.Errorf("snapAutomaticCPUs(%d) = %d, want %d", tc.raw, got, tc.want)
+		}
+	}
+}
+
 func TestResourceLimitsUseExistingHostShare(t *testing.T) {
 	oldMem, oldCPU := host.MemGiB, host.CPUs
 	t.Cleanup(func() { host.MemGiB, host.CPUs = oldMem, oldCPU })
-	for _, tc := range []struct{ memory, cpu, wantMemory, wantCPU int }{{24, 10, 12, 5}, {8, 4, 4, 2}, {4, 2, 2, 1}, {0, 0, 4, 2}} {
+	for _, tc := range []struct{ memory, cpu, wantMemory, wantCPU int }{{24, 10, 12, 4}, {36, 14, 18, 6}, {8, 4, 4, 2}, {4, 2, 2, 1}, {0, 0, 4, 2}} {
 		host.MemGiB = func() int { return tc.memory }
 		host.CPUs = func() int { return tc.cpu }
 		t.Setenv("AGENT_VM_HOST_SHARE", "2")
@@ -40,10 +61,10 @@ func TestManualHeadroomDoesNotChangeAutomaticSizing(t *testing.T) {
 	}
 	setHostMemory(t)
 	for _, tc := range []struct{ ram, cores, manualRAM, manualCPU, autoRAM, autoCPU int }{
-		{36, 14, 27, 10, 8, 7},
+		{36, 14, 27, 10, 8, 6},
 		{24, 12, 18, 9, 8, 6},
-		{15, 7, 11, 5, 7, 3},
-		{12, 6, 8, 4, 6, 3},
+		{15, 7, 11, 5, 7, 2},
+		{12, 6, 8, 4, 6, 2},
 		{8, 4, 4, 2, 4, 2},
 		{4, 2, 2, 1, 2, 1},
 		{2, 1, 2, 1, 2, 1},
@@ -101,11 +122,13 @@ func TestWindowsVMCPUsStayBelowQEMUEventLimit(t *testing.T) {
 	t.Setenv("AGENT_VM_HOST_SHARE", "2")
 	host.MemGiB = func() int { return 64 }
 	host.CPUs = func() int { return 192 }
+	wantAuto := vmCPULimit(runtime.GOOS, 64)
+	if _, cpus, err := (ResourceAllocation{Automatic: true}).Limits(HostMemory{}); err != nil || cpus != wantAuto {
+		t.Fatalf("automatic on a 192-thread host: %d %v, want %d", cpus, err, wantAuto)
+	}
 	want := vmCPULimit(runtime.GOOS, 96)
-	for _, a := range []ResourceAllocation{{Automatic: true}, {MemoryGiB: 8, CPUs: want}} {
-		if _, cpus, err := a.Limits(HostMemory{}); err != nil || cpus != want {
-			t.Fatalf("%+v on a 192-thread host: %d %v", a, cpus, err)
-		}
+	if _, cpus, err := (ResourceAllocation{MemoryGiB: 8, CPUs: want}).Limits(HostMemory{}); err != nil || cpus != want {
+		t.Fatalf("manual on a 192-thread host: %d %v, want %d", cpus, err, want)
 	}
 	// A larger value saved earlier never reaches the VM, and still starts it.
 	if _, cpus, err := (ResourceAllocation{MemoryGiB: 8, CPUs: want + 1}).Limits(HostMemory{}); err != nil || cpus != want {

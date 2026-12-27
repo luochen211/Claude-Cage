@@ -19,9 +19,26 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
-// ResourceLimits returns the host share used for automatic sizing, before
-// the automatic memory cap and Windows startup checks.
-func ResourceLimits() (memoryGiB, cpus int) {
+var automaticCPUTiers = []int{2, 4, 6, 8, 12, 16, 20, 24, 32, 48, 64}
+
+// snapAutomaticCPUs rounds an automatic vCPU count down to a common
+// physical-machine core tier so guests do not advertise unusual odd counts
+// such as 5 or 7 vCPUs on 10- or 14-core hosts.
+func snapAutomaticCPUs(raw int) int {
+	if raw <= 1 {
+		return 1
+	}
+	snapped := automaticCPUTiers[0]
+	for _, tier := range automaticCPUTiers {
+		if tier > raw {
+			break
+		}
+		snapped = tier
+	}
+	return snapped
+}
+
+func hostShareLimits() (memoryGiB, cpus int) {
 	memoryGiB, cpus = host.MemGiB(), host.CPUs()
 	if memoryGiB <= 0 {
 		memoryGiB = 4
@@ -29,16 +46,23 @@ func ResourceLimits() (memoryGiB, cpus int) {
 	if cpus <= 0 {
 		cpus = 2
 	}
-	return host.Cap("memory", memoryGiB, io.Discard), vmCPULimit(runtime.GOOS, host.Cap("cpus", cpus, io.Discard))
+	return host.Cap("memory", memoryGiB, io.Discard), host.Cap("cpus", cpus, io.Discard)
+}
+
+// ResourceLimits returns the host share used for automatic sizing, before
+// the automatic memory cap and Windows startup checks.
+func ResourceLimits() (memoryGiB, cpus int) {
+	memoryGiB, cpus = hostShareLimits()
+	return memoryGiB, vmCPULimit(runtime.GOOS, snapAutomaticCPUs(cpus))
 }
 
 // ManualResourceLimits allows up to three quarters of each resource. Leave
 // 4 GiB and two CPUs free when raising the limit, without reducing the
 // existing allowance on small hosts or overriding an explicit share.
 func ManualResourceLimits() (memoryGiB, cpus int) {
-	memoryGiB, cpus = ResourceLimits()
+	memoryGiB, cpus = hostShareLimits()
 	if _, set := os.LookupEnv("AGENT_VM_HOST_SHARE"); set {
-		return memoryGiB, cpus
+		return memoryGiB, vmCPULimit(runtime.GOOS, cpus)
 	}
 	ram, cores := host.MemGiB(), host.CPUs()
 	memoryGiB = max(memoryGiB, min(ram*3/4, ram-4))

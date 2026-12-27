@@ -21,11 +21,13 @@ type ResourceAllocation struct {
 }
 
 const (
-	DefaultDiskGiB          = 24
+	DefaultDiskGiB          = 128
 	MinDiskGiB              = 16
 	MaxDiskCapGiB           = 512
 	DiskShrinkHeadroomBytes = 4 << 30
 )
+
+var diskVolumeTotalBytes = DiskVolumeTotalBytes
 
 func ResourceAllocationPath(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), "resource-limits.json")
@@ -207,7 +209,7 @@ func DiskBounds(storageDir string, currentDiskBytes, guestUsedBytes uint64) (min
 		}
 	}
 	maxGiB = 256
-	if total, err := DiskVolumeTotalBytes(storageDir); err == nil && total > 0 {
+	if total, err := diskVolumeTotalBytes(storageDir); err == nil && total > 0 {
 		volGiB := int(total >> 30)
 		maxGiB = min(MaxDiskCapGiB, max(64, volGiB))
 	}
@@ -229,7 +231,7 @@ func (a ResourceAllocation) DiskLimit(storageDir string, currentDiskBytes, guest
 		if currentGiB > 0 {
 			return currentGiB, nil
 		}
-		return DefaultDiskGiB, nil
+		return min(DefaultDiskGiB, maxGiB), nil
 	}
 	// Shrinking is not offered: see DiskShrinkUnavailable. A smaller saved
 	// value keeps the disk as it is, so the environment still starts and the

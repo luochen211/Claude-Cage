@@ -30,7 +30,7 @@ func TestResourceAllocationSaveAndStartup(t *testing.T) {
 			t.Fatalf("startup limits = %d/%d, %v", m, c, err)
 		}
 	}
-	check(8, 5)
+	check(8, 4)
 	for _, body := range []string{
 		`{"allocation":{"automatic":false,"memory_gib":0,"cpus":2}}`,
 		`{"allocation":{"automatic":false,"memory_gib":13,"cpus":2}}`,
@@ -40,7 +40,7 @@ func TestResourceAllocationSaveAndStartup(t *testing.T) {
 		if w := request(s, "POST", "/api/environment/resources", s.origin, body, true); w.Code == 200 {
 			t.Fatalf("accepted invalid allocation: %s", body)
 		}
-		check(8, 5)
+		check(8, 4)
 	}
 	before, _ := os.ReadFile(s.configPath)
 	if w := request(s, "POST", "/api/environment/resources", s.origin, `{"allocation":{"automatic":false,"memory_gib":4,"cpus":2}}`, true); w.Code != 200 {
@@ -83,7 +83,7 @@ func TestResourceAllocationSaveAndStartup(t *testing.T) {
 	if w = request(s, "POST", "/api/environment/resources", s.origin, `{"allocation":{"automatic":true}}`, true); w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
-	check(8, 5)
+	check(8, 4)
 }
 
 func TestResourceManualRangeSaveAndReset(t *testing.T) {
@@ -115,7 +115,7 @@ func TestResourceManualRangeSaveAndReset(t *testing.T) {
 			DefaultCPU int   `json:"recommended_cpus"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || data.MemoryGiB != memory || data.CPUs != cpus || data.Automatic != automatic ||
-			data.MaxRAM != 27 || data.MaxCPU != 10 || data.HalfRAM != 18 || data.HalfCPU != 7 || data.DefaultRAM != 8<<30 || data.DefaultCPU != 7 {
+			data.MaxRAM != 27 || data.MaxCPU != 10 || data.HalfRAM != 18 || data.HalfCPU != 7 || data.DefaultRAM != 8<<30 || data.DefaultCPU != 6 {
 			t.Fatalf("resource form: %s (%v)", w.Body, err)
 		}
 		m, c, err := cage.ConfiguredResourceLimits(s.configPath)
@@ -123,7 +123,7 @@ func TestResourceManualRangeSaveAndReset(t *testing.T) {
 			t.Fatalf("reloaded limits: %d/%d %v", m, c, err)
 		}
 	}
-	check(8, 7, true)
+	check(8, 6, true)
 	for _, tc := range []struct {
 		allocation      string
 		code, ram, cpus int
@@ -133,7 +133,7 @@ func TestResourceManualRangeSaveAndReset(t *testing.T) {
 		{`{"memory_gib":27,"cpus":10}`, 200, 27, 10},
 		{`{"memory_gib":28,"cpus":7}`, 400, 27, 10},
 		{`{"memory_gib":8,"cpus":11}`, 400, 27, 10},
-		{`{"automatic":true}`, 200, 8, 7},
+		{`{"automatic":true}`, 200, 8, 6},
 	} {
 		w := request(s, "POST", "/api/environment/resources", s.origin, `{"allocation":`+tc.allocation+`}`, true)
 		if w.Code != tc.code {

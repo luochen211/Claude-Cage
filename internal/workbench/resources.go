@@ -136,7 +136,7 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 		"min_disk_gib": minDiskGiB, "max_disk_gib": maxDiskGiB,
 		"resource_error":           allocationError,
 		"recommended_memory_bytes": uint64(recommendedMemory) << 30, "recommended_cpus": recommendedCPUs,
-		"recommended_disk_bytes":  uint64(cage.DefaultDiskGiB) << 30,
+		"recommended_disk_bytes":  uint64(min(cage.DefaultDiskGiB, maxDiskGiB)) << 30,
 		"configured_memory_bytes": maximum, "configured_cpus": configuredCPUs,
 		"configured_disk_bytes":     configuredDiskBytes,
 		"host_disk_allocated_bytes": hostDiskAllocated,

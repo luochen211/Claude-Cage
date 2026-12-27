@@ -121,3 +121,39 @@ func TestDiskBoundsAndAllocationLimits(t *testing.T) {
 		t.Fatal("expected below-minimum disk error for a new disk")
 	}
 }
+
+func TestDefaultDiskGiBAndSmallVolumeClamp(t *testing.T) {
+	if DefaultDiskGiB != 128 {
+		t.Fatalf("DefaultDiskGiB = %d, want 128", DefaultDiskGiB)
+	}
+	oldVolumeTotal := diskVolumeTotalBytes
+	t.Cleanup(func() { diskVolumeTotalBytes = oldVolumeTotal })
+	dir := t.TempDir()
+
+	// Large volume: new VM gets full DefaultDiskGiB (128 GiB).
+	diskVolumeTotalBytes = func(string) (uint64, error) { return 512 << 30, nil }
+	if got, err := (ResourceAllocation{Automatic: true}).DiskLimit(dir, 0, 0); err != nil || got != 128 {
+		t.Fatalf("new VM on 512 GiB volume = %d, %v; want 128", got, err)
+	}
+	if got, err := (ResourceAllocation{Automatic: false, DiskGiB: 0}).DiskLimit(dir, 0, 0); err != nil || got != 128 {
+		t.Fatalf("unset manual disk on 512 GiB volume = %d, %v; want 128", got, err)
+	}
+
+	// Small host volume (<128 GiB): new VM clamps safely to maxGiB.
+	diskVolumeTotalBytes = func(string) (uint64, error) { return 80 << 30, nil }
+	if got, err := (ResourceAllocation{Automatic: true}).DiskLimit(dir, 0, 0); err != nil || got != 80 {
+		t.Fatalf("new VM on 80 GiB volume = %d, %v; want 80", got, err)
+	}
+
+	// Tiny host volume (<64 GiB): DiskBounds floors maxGiB at 64, new VM clamps to 64.
+	diskVolumeTotalBytes = func(string) (uint64, error) { return 40 << 30, nil }
+	if got, err := (ResourceAllocation{Automatic: true}).DiskLimit(dir, 0, 0); err != nil || got != 64 {
+		t.Fatalf("new VM on 40 GiB volume = %d, %v; want 64", got, err)
+	}
+
+	// Existing VM (e.g. legacy 24 GiB disk) keeps its currentGiB unchanged.
+	diskVolumeTotalBytes = func(string) (uint64, error) { return 512 << 30, nil }
+	if got, err := (ResourceAllocation{Automatic: true}).DiskLimit(dir, 24<<30, 8<<30); err != nil || got != 24 {
+		t.Fatalf("existing 24 GiB VM = %d, %v; want 24", got, err)
+	}
+}

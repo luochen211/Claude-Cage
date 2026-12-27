@@ -93,7 +93,7 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
   const reset = () => {
     const defaultDisk = data.configured_disk_bytes > 0
       ? Math.round(data.configured_disk_bytes / 1073741824)
-      : Math.round((data.recommended_disk_bytes || 24 * 1073741824) / 1073741824);
+      : Math.round((data.recommended_disk_bytes || 128 * 1073741824) / 1073741824);
     setDraft({
       automatic: true,
       memory_gib: data.recommended_memory_bytes / 1073741824,
@@ -133,7 +133,7 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
         </label>
         <label><span>{tr("硬盘上限")}</span>
           <span className="resource-input"><input aria-label={tr("硬盘上限（GiB）")} aria-describedby="resource-disk-help" type="number" min={data.min_disk_gib || 16} max={data.max_disk_gib || 256} step="1" required value={draft.disk_gib ?? ""} onChange={(e) => edit("disk_gib", e.target.value)} /><span aria-hidden="true">GiB</span></span>
-          <small id="resource-disk-help">{tr("默认") + " "}{gib(data.recommended_disk_bytes || 24 * 1073741824)}{" " + tr("· 可调") + " "}{data.min_disk_gib || 16}–{data.max_disk_gib || 256} GiB</small>
+          <small id="resource-disk-help">{tr("默认") + " "}{gib(data.recommended_disk_bytes || 128 * 1073741824)}{" " + tr("· 可调") + " "}{data.min_disk_gib || 16}–{data.max_disk_gib || 256} GiB</small>
         </label>
       </fieldset>
       <div className="resource-actions">

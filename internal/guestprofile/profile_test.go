@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -50,6 +51,10 @@ func TestRandomProfiles(t *testing.T) {
 		}
 		if e = p.Validate(); e != nil {
 			t.Fatal(e)
+		}
+		upper := strings.ToUpper(p.Hostname)
+		if strings.HasPrefix(upper, "DESKTOP-") || strings.HasPrefix(upper, "LAPTOP-") {
+			t.Fatalf("Linux guest profile received Windows-style hostname: %s", p.Hostname)
 		}
 		if seen[p.Hostname] || seen[p.ExtensionSuffix] {
 			t.Fatal("duplicate generated identity")

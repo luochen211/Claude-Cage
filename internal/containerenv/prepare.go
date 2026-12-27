@@ -83,7 +83,7 @@ func (r *Runtime) Prepare(ctx context.Context, log io.Writer) error {
 	if !imageIDPattern.MatchString(strings.TrimSpace(string(image))) {
 		return errors.New("容器基础镜像没有有效 SHA-256 标识")
 	}
-	identity, err := guestidentity.New()
+	identity, err := guestidentity.NewForOS("linux")
 	if err != nil {
 		return err
 	}
@@ -91,7 +91,7 @@ func (r *Runtime) Prepare(ctx context.Context, log io.Writer) error {
 	if err != nil {
 		return err
 	}
-	identity.Hostname = profile.Hostname
+	identity.ApplyHostname(profile.Hostname)
 	if err := identity.Validate(); err != nil {
 		return err
 	}

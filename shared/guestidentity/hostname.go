@@ -29,6 +29,8 @@ type hardwareProfile struct {
 
 type hardwareCatalog struct {
 	computers, motherboards []hardwareProfile
+	desktops, laptops       []hardwareProfile
+	byPrefix                map[string][]hardwareProfile
 }
 
 var loadHardwareCatalog = sync.OnceValues(func() (*hardwareCatalog, error) {
@@ -44,7 +46,7 @@ func parseHardwareCatalog(input io.Reader) (*hardwareCatalog, error) {
 	if err != nil || !slices.Equal(header, []string{"kind", "vendor", "model", "prefix"}) {
 		return nil, errors.New("invalid hardware catalog header")
 	}
-	catalog := &hardwareCatalog{}
+	catalog := &hardwareCatalog{byPrefix: make(map[string][]hardwareProfile)}
 	seen := make(map[string]bool)
 	for {
 		row, err := reader.Read()
@@ -55,7 +57,7 @@ func parseHardwareCatalog(input io.Reader) (*hardwareCatalog, error) {
 			return nil, errors.New("invalid hardware catalog row")
 		}
 		profile := hardwareProfile{row[0], row[1], row[2], row[3]}
-		if !hardwarePrefixPattern.MatchString(profile.prefix) || len(profile.model) == 0 || len(profile.model) > 256 || strings.TrimSpace(profile.model) != profile.model || strings.ContainsFunc(profile.model, unicode.IsControl) {
+		if !hardwarePrefixPattern.MatchString(profile.prefix) || !validSMBIOSText(profile.model) || !validSMBIOSText(profile.vendor) || strings.ContainsFunc(profile.model, unicode.IsControl) {
 			return nil, errors.New("invalid hardware model or hostname prefix")
 		}
 		switch profile.vendor {
@@ -69,13 +71,18 @@ func parseHardwareCatalog(input io.Reader) (*hardwareCatalog, error) {
 		}
 		seen[key] = true
 		switch profile.kind {
-		case "desktop", "laptop", "workstation":
+		case "desktop", "workstation":
 			catalog.computers = append(catalog.computers, profile)
+			catalog.desktops = append(catalog.desktops, profile)
+		case "laptop":
+			catalog.computers = append(catalog.computers, profile)
+			catalog.laptops = append(catalog.laptops, profile)
 		case "motherboard":
 			catalog.motherboards = append(catalog.motherboards, profile)
 		default:
 			return nil, errors.New("unknown hardware catalog kind")
 		}
+		catalog.byPrefix[profile.prefix] = append(catalog.byPrefix[profile.prefix], profile)
 	}
 	if len(catalog.computers) == 0 || len(catalog.motherboards) == 0 {
 		return nil, errors.New("hardware catalog is missing a required model group")
@@ -111,23 +118,67 @@ func randomHostnameSuffix(random io.Reader, length int) (string, error) {
 }
 
 func generateHostname(random io.Reader) (string, error) {
+	hostname, _, err := generateHostnameForOS(random, "")
+	return hostname, err
+}
+
+func generateHostnameForOS(random io.Reader, guestOS string) (string, hardwareProfile, error) {
 	catalog, err := loadHardwareCatalog()
 	if err != nil {
-		return "", err
+		return "", hardwareProfile{}, err
+	}
+	if strings.EqualFold(strings.TrimSpace(guestOS), "linux") {
+		slot, err := randomIndex(random, 3)
+		if err != nil {
+			return "", hardwareProfile{}, err
+		}
+		profiles := catalog.computers
+		if slot == 2 {
+			profiles = catalog.motherboards
+		}
+		index, err := randomIndex(random, len(profiles))
+		if err != nil {
+			return "", hardwareProfile{}, err
+		}
+		extra, err := randomIndex(random, 2)
+		if err != nil {
+			return "", hardwareProfile{}, err
+		}
+		suffix, err := randomHostnameSuffix(random, 6+extra)
+		if err != nil {
+			return "", hardwareProfile{}, err
+		}
+		profile := profiles[index]
+		hostname := strings.ToLower(profile.prefix + "-" + suffix)
+		if !hostnamePattern.MatchString(hostname) {
+			return "", hardwareProfile{}, fmt.Errorf("generated hostname exceeds portable naming rules")
+		}
+		return hostname, profile, nil
 	}
 	// Five equally likely styles, not a claim about hardware/OS market share:
 	// Windows desktop/laptop, two OEM-model slots, and a motherboard-model slot.
 	style, err := randomIndex(random, 5)
 	if err != nil {
-		return "", err
+		return "", hardwareProfile{}, err
 	}
 	if style < 2 {
 		prefix := []string{"DESKTOP", "LAPTOP"}[style]
 		suffix, err := randomHostnameSuffix(random, 7)
 		if err != nil {
-			return "", err
+			return "", hardwareProfile{}, err
 		}
-		return prefix + "-" + suffix, nil
+		pool := catalog.desktops
+		if style == 1 {
+			pool = catalog.laptops
+		}
+		if len(pool) == 0 {
+			pool = catalog.computers
+		}
+		index, err := randomIndex(random, len(pool))
+		if err != nil {
+			return "", hardwareProfile{}, err
+		}
+		return prefix + "-" + suffix, pool[index], nil
 	}
 	profiles := catalog.computers
 	if style == 4 {
@@ -135,26 +186,27 @@ func generateHostname(random io.Reader) (string, error) {
 	}
 	index, err := randomIndex(random, len(profiles))
 	if err != nil {
-		return "", err
+		return "", hardwareProfile{}, err
 	}
 	extra, err := randomIndex(random, 2)
 	if err != nil {
-		return "", err
+		return "", hardwareProfile{}, err
 	}
 	suffix, err := randomHostnameSuffix(random, 6+extra)
 	if err != nil {
-		return "", err
+		return "", hardwareProfile{}, err
 	}
-	hostname := profiles[index].prefix + "-" + suffix
+	profile := profiles[index]
+	hostname := profile.prefix + "-" + suffix
 	lower, err := randomIndex(random, 2)
 	if err != nil {
-		return "", err
+		return "", hardwareProfile{}, err
 	}
 	if lower == 1 {
 		hostname = strings.ToLower(hostname)
 	}
 	if !hostnamePattern.MatchString(hostname) {
-		return "", fmt.Errorf("generated hostname exceeds portable naming rules")
+		return "", hardwareProfile{}, fmt.Errorf("generated hostname exceeds portable naming rules")
 	}
-	return hostname, nil
+	return hostname, profile, nil
 }

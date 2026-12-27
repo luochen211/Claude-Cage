@@ -1,0 +1,98 @@
+diff --git a/pkg/driver/qemu/qemu.go b/pkg/driver/qemu/qemu.go
+index 982ab671..534c9726 100644
+--- a/pkg/driver/qemu/qemu.go
++++ b/pkg/driver/qemu/qemu.go
+@@ -1095,14 +1095,41 @@ func guestIdentityArgs(identity *guestidentity.Identity) []string {
+ 		return nil
+ 	}
+ 	args := []string{"-uuid", identity.UUID}
+-	if identity.SystemSerial != "" {
+-		args = append(args, "-smbios", fmt.Sprintf("type=1,uuid=%s,serial=%s", identity.UUID, identity.SystemSerial))
++	if identity.SystemSerial != "" || identity.SystemManufacturer != "" || identity.SystemProduct != "" {
++		parts := []string{"type=1", "uuid=" + identity.UUID}
++		if identity.SystemManufacturer != "" {
++			parts = append(parts, "manufacturer="+identity.SystemManufacturer)
++		}
++		if identity.SystemProduct != "" {
++			parts = append(parts, "product="+identity.SystemProduct)
++		}
++		if identity.SystemSerial != "" {
++			parts = append(parts, "serial="+identity.SystemSerial)
++		}
++		args = append(args, "-smbios", strings.Join(parts, ","))
+ 	}
+-	if identity.BoardSerial != "" {
+-		args = append(args, "-smbios", fmt.Sprintf("type=2,serial=%s", identity.BoardSerial))
++	if identity.BoardSerial != "" || identity.BoardManufacturer != "" || identity.BoardProduct != "" {
++		parts := []string{"type=2"}
++		if identity.BoardManufacturer != "" {
++			parts = append(parts, "manufacturer="+identity.BoardManufacturer)
++		}
++		if identity.BoardProduct != "" {
++			parts = append(parts, "product="+identity.BoardProduct)
++		}
++		if identity.BoardSerial != "" {
++			parts = append(parts, "serial="+identity.BoardSerial)
++		}
++		args = append(args, "-smbios", strings.Join(parts, ","))
+ 	}
+-	if identity.ChassisSerial != "" {
+-		args = append(args, "-smbios", fmt.Sprintf("type=3,serial=%s", identity.ChassisSerial))
++	if identity.ChassisSerial != "" || identity.ChassisManufacturer != "" {
++		parts := []string{"type=3"}
++		if identity.ChassisManufacturer != "" {
++			parts = append(parts, "manufacturer="+identity.ChassisManufacturer)
++		}
++		if identity.ChassisSerial != "" {
++			parts = append(parts, "serial="+identity.ChassisSerial)
++		}
++		args = append(args, "-smbios", strings.Join(parts, ","))
+ 	}
+ 	return args
+ }
+diff --git a/pkg/driver/qemu/smbios_test.go b/pkg/driver/qemu/smbios_test.go
+index f271f4cc..66941c12 100644
+--- a/pkg/driver/qemu/smbios_test.go
++++ b/pkg/driver/qemu/smbios_test.go
+@@ -32,4 +32,41 @@ func TestGuestIdentityArgs(t *testing.T) {
+ 	if got := guestIdentityArgs(full); !slices.Equal(got, wantFull) {
+ 		t.Fatalf("full identity args = %v, want %v", got, wantFull)
+ 	}
++	withHardware := &guestidentity.Identity{
++		UUID:                "12345678-1234-4123-8123-123456789abc",
++		SystemSerial:        "A1B2C3D4E5F6",
++		BoardSerial:         "G7H8J9K0L1M2",
++		ChassisSerial:       "N3P4Q5R6S7T8",
++		SystemManufacturer:  "Lenovo",
++		SystemProduct:       "ThinkPad T14 Gen 4",
++		BoardManufacturer:   "Lenovo",
++		BoardProduct:        "ThinkPad T14 Gen 4",
++		ChassisManufacturer: "Lenovo",
++	}
++	wantWithHardware := []string{
++		"-uuid", withHardware.UUID,
++		"-smbios", "type=1,uuid=" + withHardware.UUID + ",manufacturer=Lenovo,product=ThinkPad T14 Gen 4,serial=" + withHardware.SystemSerial,
++		"-smbios", "type=2,manufacturer=Lenovo,product=ThinkPad T14 Gen 4,serial=" + withHardware.BoardSerial,
++		"-smbios", "type=3,manufacturer=Lenovo,serial=" + withHardware.ChassisSerial,
++	}
++	if got := guestIdentityArgs(withHardware); !slices.Equal(got, wantWithHardware) {
++		t.Fatalf("hardware identity args = %v, want %v", got, wantWithHardware)
++	}
++	vendorOnly := &guestidentity.Identity{
++		UUID:                "12345678-1234-4123-8123-123456789abc",
++		SystemManufacturer:  "Dell",
++		SystemProduct:       "OptiPlex 7010",
++		BoardManufacturer:   "Dell",
++		BoardProduct:        "OptiPlex 7010",
++		ChassisManufacturer: "Dell",
++	}
++	wantVendorOnly := []string{
++		"-uuid", vendorOnly.UUID,
++		"-smbios", "type=1,uuid=" + vendorOnly.UUID + ",manufacturer=Dell,product=OptiPlex 7010",
++		"-smbios", "type=2,manufacturer=Dell,product=OptiPlex 7010",
++		"-smbios", "type=3,manufacturer=Dell",
++	}
++	if got := guestIdentityArgs(vendorOnly); !slices.Equal(got, wantVendorOnly) {
++		t.Fatalf("vendor-only identity args = %v, want %v", got, wantVendorOnly)
++	}
+ }

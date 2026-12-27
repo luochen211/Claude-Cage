@@ -184,7 +184,7 @@ func (r *Runtime) PrepareFresh(ctx context.Context, profile *guestprofile.Profil
 		return err
 	}
 	copyID := *identity
-	copyID.Hostname = profile.Hostname
+	copyID.ApplyHostname(profile.Hostname)
 	if err := copyID.Validate(); err != nil {
 		return err
 	}

@@ -152,3 +152,66 @@ func TestLegacyAndOEMHostnamesRemainValid(t *testing.T) {
 		}
 	}
 }
+
+func TestNewForOSLinuxHardwareRealism(t *testing.T) {
+	catalog, err := loadHardwareCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byPrefix := map[string][]hardwareProfile{}
+	for _, profiles := range [][]hardwareProfile{catalog.computers, catalog.motherboards} {
+		for _, p := range profiles {
+			byPrefix[p.prefix] = append(byPrefix[p.prefix], p)
+		}
+	}
+	seenPrefixes := map[string]bool{}
+	for range 1000 {
+		identity, err := NewForOS("linux")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := identity.Validate(); err != nil {
+			t.Fatalf("invalid linux identity %+v: %v", identity, err)
+		}
+		upper := strings.ToUpper(identity.Hostname)
+		if strings.HasPrefix(upper, "DESKTOP-") || strings.HasPrefix(upper, "LAPTOP-") {
+			t.Fatalf("linux guest received Windows-style hostname: %s", identity.Hostname)
+		}
+		if identity.Hostname != strings.ToLower(identity.Hostname) {
+			t.Fatalf("linux guest hostname is not lowercase: %s", identity.Hostname)
+		}
+		if len(identity.Hostname) > 15 {
+			t.Fatalf("linux guest hostname too long: %s", identity.Hostname)
+		}
+		parts := strings.Split(identity.Hostname, "-")
+		if len(parts) != 2 {
+			t.Fatalf("unexpected linux hostname shape: %s", identity.Hostname)
+		}
+		prefix := strings.ToUpper(parts[0])
+		candidates := byPrefix[prefix]
+		if len(candidates) == 0 {
+			t.Fatalf("linux hostname prefix %q not in hardware catalog", prefix)
+		}
+		seenPrefixes[prefix] = true
+		matched := false
+		for _, p := range candidates {
+			if identity.SystemManufacturer == p.vendor &&
+				identity.SystemProduct == p.model &&
+				identity.BoardManufacturer == p.vendor &&
+				identity.BoardProduct == p.model &&
+				identity.ChassisManufacturer == p.vendor {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Fatalf("SMBIOS fields (%q/%q/%q/%q/%q) do not match hostname %q catalog entries",
+				identity.SystemManufacturer, identity.SystemProduct,
+				identity.BoardManufacturer, identity.BoardProduct,
+				identity.ChassisManufacturer, identity.Hostname)
+		}
+	}
+	if len(seenPrefixes) < 20 {
+		t.Fatalf("linux hostnames lacked diversity: %d prefixes", len(seenPrefixes))
+	}
+}

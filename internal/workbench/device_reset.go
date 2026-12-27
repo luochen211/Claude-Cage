@@ -640,7 +640,7 @@ func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) erro
 	}
 	beforeSummary := buildDeviceSummary(oldProfile, oldIdentity, runtimeKind, beforeHostname, beforeMidPrefix)
 
-	nextIdentity, err := guestidentity.New()
+	nextIdentity, err := guestidentity.NewForOS("linux")
 	if err != nil {
 		return fmt.Errorf("生成新机器身份失败：%w", err)
 	}
@@ -649,7 +649,7 @@ func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) erro
 		return fmt.Errorf("生成新设备配置失败：%w", err)
 	}
 	if nextProfile != nil {
-		nextIdentity.Hostname = nextProfile.Hostname
+		nextIdentity.ApplyHostname(nextProfile.Hostname)
 	}
 
 	s.setMessage("正在客机内停止客户端、轮换系统标识并清理所选数据…")
@@ -1122,11 +1122,11 @@ func (s *Server) executeContainerRebuild(ctx context.Context, env rebuildContain
 		return rollback(err)
 	}
 
-	nextIdentity, err := guestidentity.New()
+	nextIdentity, err := guestidentity.NewForOS("linux")
 	if err != nil {
 		return rollback(err)
 	}
-	nextIdentity.Hostname = nextProfile.Hostname
+	nextIdentity.ApplyHostname(nextProfile.Hostname)
 	s.setMessage("正在基于固定基础镜像创建全新容器环境…")
 	if err := env.PrepareFresh(ctx, nextProfile, nextIdentity, nil); err != nil {
 		return rollback(fmt.Errorf("创建新容器失败：%w", err))

@@ -130,7 +130,7 @@ func New(o Options) (*Profile, error) {
 		return nil, err
 	}
 	if o.Hostname == "" {
-		i, e := guestidentity.New()
+		i, e := guestidentity.NewForOS("linux")
 		if e != nil {
 			return nil, e
 		}

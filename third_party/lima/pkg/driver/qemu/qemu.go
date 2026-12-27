@@ -1095,14 +1095,41 @@ func guestIdentityArgs(identity *guestidentity.Identity) []string {
 		return nil
 	}
 	args := []string{"-uuid", identity.UUID}
-	if identity.SystemSerial != "" {
-		args = append(args, "-smbios", fmt.Sprintf("type=1,uuid=%s,serial=%s", identity.UUID, identity.SystemSerial))
+	if identity.SystemSerial != "" || identity.SystemManufacturer != "" || identity.SystemProduct != "" {
+		parts := []string{"type=1", "uuid=" + identity.UUID}
+		if identity.SystemManufacturer != "" {
+			parts = append(parts, "manufacturer="+identity.SystemManufacturer)
+		}
+		if identity.SystemProduct != "" {
+			parts = append(parts, "product="+identity.SystemProduct)
+		}
+		if identity.SystemSerial != "" {
+			parts = append(parts, "serial="+identity.SystemSerial)
+		}
+		args = append(args, "-smbios", strings.Join(parts, ","))
 	}
-	if identity.BoardSerial != "" {
-		args = append(args, "-smbios", fmt.Sprintf("type=2,serial=%s", identity.BoardSerial))
+	if identity.BoardSerial != "" || identity.BoardManufacturer != "" || identity.BoardProduct != "" {
+		parts := []string{"type=2"}
+		if identity.BoardManufacturer != "" {
+			parts = append(parts, "manufacturer="+identity.BoardManufacturer)
+		}
+		if identity.BoardProduct != "" {
+			parts = append(parts, "product="+identity.BoardProduct)
+		}
+		if identity.BoardSerial != "" {
+			parts = append(parts, "serial="+identity.BoardSerial)
+		}
+		args = append(args, "-smbios", strings.Join(parts, ","))
 	}
-	if identity.ChassisSerial != "" {
-		args = append(args, "-smbios", fmt.Sprintf("type=3,serial=%s", identity.ChassisSerial))
+	if identity.ChassisSerial != "" || identity.ChassisManufacturer != "" {
+		parts := []string{"type=3"}
+		if identity.ChassisManufacturer != "" {
+			parts = append(parts, "manufacturer="+identity.ChassisManufacturer)
+		}
+		if identity.ChassisSerial != "" {
+			parts = append(parts, "serial="+identity.ChassisSerial)
+		}
+		args = append(args, "-smbios", strings.Join(parts, ","))
 	}
 	return args
 }

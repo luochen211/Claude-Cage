@@ -403,7 +403,7 @@ func (l *Lima) Create(ctx context.Context, name, template string, s Settings, lo
 		if err != nil {
 			return err
 		}
-		identity, err := guestidentity.New()
+		identity, err := guestidentity.NewForOS("linux")
 		if err != nil {
 			return err
 		}
@@ -423,7 +423,7 @@ func (l *Lima) Create(ctx context.Context, name, template string, s Settings, lo
 				e = append(e, `.vmType = "qemu"`, `.video.display = "egl-headless"`)
 			}
 			if profile != nil {
-				identity.Hostname = profile.Hostname
+				identity.ApplyHostname(profile.Hostname)
 			}
 			if template == "template:debian-13" {
 				images, err := cageDebianImages(tmpl.Config.Images)
@@ -491,7 +491,7 @@ func (l *Lima) Clone(ctx context.Context, from, to string) error {
 	if err := l.ValidateName(to); err != nil {
 		return err
 	}
-	identity, err := guestidentity.New()
+	identity, err := guestidentity.NewForOS("linux")
 	if err != nil {
 		return err
 	}
@@ -501,7 +501,7 @@ func (l *Lima) Clone(ctx context.Context, from, to string) error {
 			return e
 		}
 		if profile != nil {
-			identity.Hostname = profile.Hostname
+			identity.ApplyHostname(profile.Hostname)
 			// Only the persistent environment receives the imported device.
 			// Template builds and scratch instances keep independent identities.
 			if profile.Migration != nil && from == vmname.Template && !vmname.IsScratch(to) {
