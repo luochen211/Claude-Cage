@@ -308,3 +308,191 @@ xsettingsd() { :; }
 		})
 	}
 }
+
+func TestClaudeDesktopSessionIdentityObservationOnDemand(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash unavailable")
+	}
+	code := strings.Repeat("a", 24)
+	subject := strings.Repeat("b", 64)
+	cases := []struct {
+		name        string
+		observeEnv  string
+		withScope   bool
+		withMarker  bool
+		wantObserve bool
+	}{
+		{name: "steady-state-ready-with-marker", observeEnv: "0", withScope: true, withMarker: true, wantObserve: false},
+		{name: "ready-but-missing-identity-marker", observeEnv: "0", withScope: true, withMarker: false, wantObserve: true},
+		{name: "observe-requested-even-with-marker", observeEnv: "1", withScope: true, withMarker: true, wantObserve: true},
+		{name: "unbound-desktop-no-scope", observeEnv: "0", withScope: false, withMarker: false, wantObserve: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			home := filepath.Join(dir, "home")
+			if err := os.MkdirAll(home, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.withMarker {
+				markerDir := filepath.Join(home, ".local/state/desktop-identities")
+				if err := os.MkdirAll(markerDir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(markerDir, subject), []byte("00000000-0000-0000-0000-000000000001"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runtimeDir, err := os.MkdirTemp("/tmp", "cage-ds-obs-*")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(runtimeDir) })
+			filesSock, err := net.Listen("unix", filepath.Join(runtimeDir, "files.sock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = filesSock.Close() })
+			if tc.withScope {
+				scope := "acct shared " + code + " " + subject + "\n"
+				if err := os.WriteFile(filepath.Join(runtimeDir, "account-scope"), []byte(scope), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			readyFile := filepath.Join(dir, "ready")
+			capturedEnv := filepath.Join(dir, "app-env")
+			prelude := `dbus-update-activation-environment() { :; }
+xauth() { :; }
+tigervncpasswd() { cat >/dev/null; printf pass; }
+Xtigervnc() { exec >/dev/null 2>&1; exec sleep 30; }
+xdpyinfo() { :; }
+openbox() { :; }
+gnome-keyring-daemon() { cat >/dev/null; }
+gdbus() { printf '(false,)\n'; }
+xprop() { printf '_NET_CLIENT_LIST(WINDOW): window id # 0x200001\n'; }
+systemd-notify() { touch "$TEST_READY"; }
+stub_desktop_files() { exec >/dev/null 2>&1; exec sleep 30; }
+stub_app() {
+  printf 'DESKTOP_LOG_LEVEL=%s\nCLAUDE_ENABLE_LOGGING=%s\nDEBUG=%s\nDESKTOP_IDENTITY_OBSERVE=%s\n' \
+    "${DESKTOP_LOG_LEVEL-}" "${CLAUDE_ENABLE_LOGGING-}" "${DEBUG-}" "${DESKTOP_IDENTITY_OBSERVE-}" > "$TEST_APP_ENV"
+  trap - TERM
+  exec sleep 30
+}
+stub_python() {
+  if [ "${2:-}" = /usr/local/lib/desktop-identity.py ]; then
+    shift 2
+    printf '%s\n' "$@" > "$XDG_RUNTIME_DIR/identity-args"
+  fi
+  cat >/dev/null
+}
+stub_account() { :; }
+`
+			script := claudeDesktopSession
+			script = strings.ReplaceAll(script, "/run/desktop-session", runtimeDir)
+			script = strings.ReplaceAll(script, "/usr/local/libexec/display-governor", filepath.Join(dir, "missing-governor"))
+			script = strings.ReplaceAll(script, "/usr/local/libexec/desktop-files", "stub_desktop_files")
+			script = strings.ReplaceAll(script, "/usr/local/libexec/input-session", "stub_app")
+			script = strings.ReplaceAll(script, "/usr/bin/python3", "stub_python")
+			script = strings.ReplaceAll(script, "/usr/local/libexec/claude-account", "stub_account")
+			script = strings.ReplaceAll(script, "command -v xsettingsd", "false")
+			helper := filepath.Join(dir, "desktop-start.sh")
+			if err := os.WriteFile(helper, []byte(desktopStart), 0644); err != nil {
+				t.Fatal(err)
+			}
+			script = strings.ReplaceAll(script, "/usr/local/lib/desktop-start.sh", helper)
+
+			stopUnlocker := make(chan struct{})
+			go func() {
+				fifo := filepath.Join(runtimeDir, "unlock")
+				for {
+					select {
+					case <-stopUnlocker:
+						return
+					default:
+					}
+					if fi, err := os.Stat(fifo); err == nil && fi.Mode()&os.ModeNamedPipe != 0 {
+						if f, err := os.OpenFile(fifo, os.O_WRONLY, 0); err == nil {
+							_, _ = f.WriteString("test-key\n")
+							_ = f.Close()
+							return
+						}
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}()
+			defer close(stopUnlocker)
+
+			cmd := exec.Command(bash, "-s", "--", "--session", filepath.Join(runtimeDir, "notify"))
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			cmd.Stdin = strings.NewReader(prelude + script)
+			cmd.Env = append(os.Environ(),
+				"HOME="+home,
+				"DBUS_SESSION_BUS_ADDRESS=unix:path="+filepath.Join(runtimeDir, "bus"),
+				"TEST_READY="+readyFile,
+				"TEST_APP_ENV="+capturedEnv,
+				"DESKTOP_IDENTITY_OBSERVE="+tc.observeEnv,
+			)
+			var out lockedBuffer
+			cmd.Stdout = &out
+			cmd.Stderr = &out
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			}()
+
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				if _, err := os.Stat(readyFile); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("session did not reach ready: %s", out.String())
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+			pidRaw, err := os.ReadFile(filepath.Join(runtimeDir, "app-pid"))
+			if err != nil {
+				t.Fatalf("app-pid missing: %v", err)
+			}
+			appPID, err := strconv.Atoi(strings.TrimSpace(string(pidRaw)))
+			if err != nil || appPID <= 0 {
+				t.Fatalf("invalid app-pid %q: %v", pidRaw, err)
+			}
+			if err := os.WriteFile(filepath.Join(runtimeDir, "stopping"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Kill(appPID, syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Wait(); err != nil {
+				t.Fatalf("clean stop failed: %v\n%s", err, out.String())
+			}
+
+			gotEnvRaw, err := os.ReadFile(capturedEnv)
+			if err != nil {
+				t.Fatalf("captured app env missing: %v", err)
+			}
+			gotEnv := string(gotEnvRaw)
+			if tc.wantObserve {
+				wantEnv := "DESKTOP_LOG_LEVEL=debug\nCLAUDE_ENABLE_LOGGING=1\nDEBUG=current-account\nDESKTOP_IDENTITY_OBSERVE=\n"
+				if gotEnv != wantEnv {
+					t.Fatalf("observed env = %q, want %q", gotEnv, wantEnv)
+				}
+				if _, err := os.Stat(filepath.Join(runtimeDir, "identity-args")); err != nil {
+					t.Fatalf("desktop-identity.py was not invoked: %v", err)
+				}
+			} else {
+				wantEnv := "DESKTOP_LOG_LEVEL=\nCLAUDE_ENABLE_LOGGING=\nDEBUG=\nDESKTOP_IDENTITY_OBSERVE=\n"
+				if gotEnv != wantEnv {
+					t.Fatalf("steady-state env = %q, want %q", gotEnv, wantEnv)
+				}
+				if _, err := os.Stat(filepath.Join(runtimeDir, "identity-args")); !os.IsNotExist(err) {
+					t.Fatalf("steady-state session must not invoke desktop-identity.py (err=%v)", err)
+				}
+			}
+		})
+	}
+}

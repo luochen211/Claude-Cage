@@ -78,6 +78,64 @@ finally:
             with patch('os.access', return_value=False), self.assertRaisesRegex(RuntimeError, 'Install Chrome'):
                 browser['browser_options'](base / 'home')
 
+    @unittest.skipIf(os.name == 'nt', 'Chromium remote-debugging-pipe uses POSIX descriptors 3 and 4')
+    def test_store_cookies_strips_desktop_debug_environment(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            capture = base / 'child-env.json'
+            peer = base / 'peer.py'
+            peer.write_text(
+                'import json, os, sys\n'
+                'from pathlib import Path\n'
+                'assert "--remote-debugging-pipe" in sys.argv\n'
+                'Path(sys.argv[1]).write_text(json.dumps(dict(os.environ)))\n'
+                'buf = b""\n'
+                'stored = []\n'
+                'def send(obj):\n'
+                '    data = json.dumps(obj).encode() + b"\\0"\n'
+                '    while data:\n'
+                '        n = os.write(4, data)\n'
+                '        data = data[n:]\n'
+                'while True:\n'
+                '    chunk = os.read(3, 65536)\n'
+                '    if not chunk:\n'
+                '        break\n'
+                '    buf += chunk\n'
+                '    while b"\\0" in buf:\n'
+                '        raw, buf = buf.split(b"\\0", 1)\n'
+                '        msg = json.loads(raw)\n'
+                '        m, mid = msg["method"], msg["id"]\n'
+                '        if m == "Target.getTargets":\n'
+                '            send({"id": mid, "result": {"targetInfos": [{"type": "page", "targetId": "p1"}]}})\n'
+                '        elif m == "Target.attachToTarget":\n'
+                '            send({"id": mid, "result": {"sessionId": "s1"}})\n'
+                '        elif m == "Network.setCookies":\n'
+                '            stored = msg["params"]["cookies"]\n'
+                '            send({"id": mid, "result": {}})\n'
+                '        elif m == "Network.getCookies":\n'
+                '            send({"id": mid, "result": {"cookies": stored}})\n'
+                '        elif m == "Browser.close":\n'
+                '            send({"id": mid, "result": {}})\n'
+                '            sys.exit(0)\n'
+            )
+            cookies = [{'domain': '.claude.ai', 'path': '/', 'name': 'sessionKey', 'value': 'fixture'}]
+            injected = {
+                'DESKTOP_LOG_LEVEL': 'debug',
+                'CLAUDE_ENABLE_LOGGING': '1',
+                'DEBUG': 'current-account',
+                'TEST_COOKIE_IMPORT_KEEP': 'yes',
+            }
+            with patch.dict(os.environ, injected, clear=False):
+                api['store_cookies']([sys.executable, '-I', str(peer), str(capture)], cookies)
+                # Parent environment stays intact for the subsequent execvp when observation is active.
+                self.assertEqual(os.environ.get('DESKTOP_LOG_LEVEL'), 'debug')
+                self.assertEqual(os.environ.get('CLAUDE_ENABLE_LOGGING'), '1')
+                self.assertEqual(os.environ.get('DEBUG'), 'current-account')
+            child_env = json.loads(capture.read_text())
+            self.assertEqual(child_env.get('TEST_COOKIE_IMPORT_KEEP'), 'yes')
+            for forbidden in ('DESKTOP_LOG_LEVEL', 'CLAUDE_ENABLE_LOGGING', 'DEBUG'):
+                self.assertNotIn(forbidden, child_env)
+
 
 if __name__ == '__main__':
     unittest.main()

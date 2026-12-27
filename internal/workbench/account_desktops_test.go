@@ -752,3 +752,78 @@ func TestDesktopSwitchWaitsForOriginalJob(t *testing.T) {
 		t.Fatalf("wait did not return the failed activation: %+v", result)
 	}
 }
+
+func TestDesktopIdentityObservationPolicy(t *testing.T) {
+	ready := claudeAccount{
+		ID:                strings.Repeat("a", 24),
+		Email:             "ready@example.org",
+		Organization:      "org-1",
+		DesktopInstanceID: "default",
+		DesktopStatus:     "ready",
+	}
+	for _, tc := range []struct {
+		name  string
+		owner *claudeAccount
+		want  bool
+	}{
+		{name: "nil-owner", owner: nil, want: true},
+		{name: "empty-email", owner: &claudeAccount{ID: ready.ID, DesktopStatus: "ready"}, want: true},
+		{name: "empty-desktop-status", owner: &claudeAccount{ID: ready.ID, Email: ready.Email, Organization: ready.Organization}, want: true},
+		{name: "signed-out", owner: &claudeAccount{ID: ready.ID, Email: ready.Email, Organization: ready.Organization, DesktopStatus: "signed_out"}, want: true},
+		{name: "identity-conflict", owner: &claudeAccount{ID: ready.ID, Email: ready.Email, Organization: ready.Organization, DesktopStatus: "identity_conflict"}, want: true},
+		{name: "pending-rebind-desktop", owner: &claudeAccount{
+			ID: ready.ID, Email: ready.Email, Organization: ready.Organization, DesktopStatus: "ready",
+			Rebind: &claudeRebindHistory{Desktop: &desktopHistoryImport{Instance: "default"}},
+		}, want: true},
+		{name: "completed-rebind-desktop", owner: &claudeAccount{
+			ID: ready.ID, Email: ready.Email, Organization: ready.Organization, DesktopStatus: "ready",
+			Rebind: &claudeRebindHistory{Imported: 2},
+		}, want: false},
+		{name: "steady-state-ready", owner: &ready, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := needsDesktopIdentityObservation(tc.owner); got != tc.want {
+				t.Fatalf("needsDesktopIdentityObservation(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+
+	// Verify accountDesktopObservationArgs mirrors the same shared decision.
+	if obs, subj := accountDesktopObservationArgs(ready, "start"); obs != "0" || subj != claudeIdentityHash(ready.Email, ready.Organization) {
+		t.Fatalf("ready start args = (%q, %q), want (\"0\", %q)", obs, subj, claudeIdentityHash(ready.Email, ready.Organization))
+	}
+	if obs, subj := accountDesktopObservationArgs(claudeAccount{}, "start"); obs != "1" || subj != "" {
+		t.Fatalf("pending start args = (%q, %q), want (\"1\", \"\")", obs, subj)
+	}
+	rebindAccount := ready
+	rebindAccount.Rebind = &claudeRebindHistory{Desktop: &desktopHistoryImport{Instance: ready.ID}}
+	if obs, subj := accountDesktopObservationArgs(rebindAccount, "start"); obs != "1" || subj != "" {
+		t.Fatalf("rebind start args = (%q, %q), want (\"1\", \"\")", obs, subj)
+	}
+
+	// Verify defaultDesktopScope emits DESKTOP_IDENTITY_OBSERVE=0 only for steady-state ready accounts.
+	s := testServer(t)
+	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{ready}}); err != nil {
+		t.Fatal(err)
+	}
+	scope, err := s.defaultDesktopScope(t.Context())
+	if err != nil || !strings.Contains(scope, "Environment=DESKTOP_IDENTITY_OBSERVE=0") {
+		t.Fatalf("ready defaultDesktopScope missing DESKTOP_IDENTITY_OBSERVE=0: %q (%v)", scope, err)
+	}
+	signedOut := ready
+	signedOut.DesktopStatus = "signed_out"
+	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{signedOut}}); err != nil {
+		t.Fatal(err)
+	}
+	scope, err = s.defaultDesktopScope(t.Context())
+	if err != nil || !strings.Contains(scope, "Environment=DESKTOP_IDENTITY_OBSERVE=1") {
+		t.Fatalf("signed_out defaultDesktopScope missing DESKTOP_IDENTITY_OBSERVE=1: %q (%v)", scope, err)
+	}
+	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{rebindAccount}}); err != nil {
+		t.Fatal(err)
+	}
+	scope, err = s.defaultDesktopScope(t.Context())
+	if err != nil || !strings.Contains(scope, "Environment=DESKTOP_IDENTITY_OBSERVE=1") {
+		t.Fatalf("rebind defaultDesktopScope missing DESKTOP_IDENTITY_OBSERVE=1: %q (%v)", scope, err)
+	}
+}

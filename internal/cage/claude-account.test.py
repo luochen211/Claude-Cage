@@ -759,6 +759,53 @@ printf '%s\\n' "$@"
                                 text=True, capture_output=True, check=True)
         self.assertEqual(json.loads(result.stdout), {"flags": [], "subject": self.subject})
 
+    def test_desktop_debug_environment_is_stripped_for_cli_and_runtime_children(self):
+        runtime = runpy.run_path(source.with_name("client_runtime.py"), init_globals={"_controller_context": self.env})
+        base_env = {**self.env, "DESKTOP_LOG_LEVEL": "debug", "CLAUDE_ENABLE_LOGGING": "1", "DEBUG": "current-account"}
+        cleaned = runtime["environment"](base_env)
+        for forbidden in ("DESKTOP_LOG_LEVEL", "CLAUDE_ENABLE_LOGGING", "DEBUG"):
+            self.assertNotIn(forbidden, cleaned)
+        # Strip only Cage's current-account token while preserving user-specified DEBUG scopes.
+        mixed = runtime["environment"]({**base_env, "DEBUG": "mcp:*,current-account,http"})
+        self.assertEqual(mixed.get("DEBUG"), "mcp:*,http")
+        unrelated = runtime["environment"]({**base_env, "DEBUG": "mcp:*"})
+        self.assertEqual(unrelated.get("DEBUG"), "mcp:*")
+        self.assertNotIn("DEBUG", runtime["environment"]({**base_env, "DEBUG": "*current-account*"}))
+        # claude-account run (both managed and default profiles) must not leak Desktop debug vars.
+        capture = self.home / "cli-debug-env"
+        (self.home / ".claude").mkdir(exist_ok=True)
+        for account_id in (FIRST, "default"):
+            env = {**base_env, "TEST_CAPTURE_ENV": str(capture)}
+            self.run_helper("run", account_id, env=env)
+            child_env = dict(line.split("=", 1) for line in capture.read_text().splitlines() if "=" in line)
+            for forbidden in ("DESKTOP_LOG_LEVEL", "CLAUDE_ENABLE_LOGGING", "DEBUG"):
+                self.assertNotIn(forbidden, child_env, (account_id, forbidden))
+            env_custom = {**base_env, "DEBUG": "user-scope", "TEST_CAPTURE_ENV": str(capture)}
+            self.run_helper("run", account_id, env=env_custom)
+            child_env = dict(line.split("=", 1) for line in capture.read_text().splitlines() if "=" in line)
+            self.assertEqual(child_env.get("DEBUG"), "user-scope", account_id)
+            self.assertNotIn("DESKTOP_LOG_LEVEL", child_env, account_id)
+            self.assertNotIn("CLAUDE_ENABLE_LOGGING", child_env, account_id)
+        # Running client_runtime.py directly strips Desktop debug vars for non-Desktop children,
+        # while preserving them when explicitly launching claude-desktop for on-demand observation.
+        runtime_file = str(source.with_name("client_runtime.py"))
+        dump = 'import json,os; print(json.dumps({k: os.environ.get(k) for k in ("DESKTOP_LOG_LEVEL","CLAUDE_ENABLE_LOGGING","DEBUG")}))'
+        non_desktop = subprocess.run([sys.executable, "-I", runtime_file, sys.executable, "-c", dump],
+                                     env=base_env, text=True, capture_output=True, check=True)
+        self.assertEqual(json.loads(non_desktop.stdout),
+                         {"DESKTOP_LOG_LEVEL": None, "CLAUDE_ENABLE_LOGGING": None, "DEBUG": None})
+        if os.name != "nt":
+            fake_bin = self.home / "fake-desktop-bin"
+            fake_bin.mkdir(exist_ok=True)
+            fake_desktop = fake_bin / "claude-desktop"
+            fake_desktop.write_text(f"#!{sys.executable}\n{dump}\n")
+            fake_desktop.chmod(0o700)
+            desktop_env = {**base_env, "PATH": f"{fake_bin}{os.pathsep}{base_env.get('PATH', '')}"}
+            desktop_run = subprocess.run([sys.executable, "-I", runtime_file, "claude-desktop"],
+                                         env=desktop_env, text=True, capture_output=True, check=True)
+            self.assertEqual(json.loads(desktop_run.stdout),
+                             {"DESKTOP_LOG_LEVEL": "debug", "CLAUDE_ENABLE_LOGGING": "1", "DEBUG": "current-account"})
+
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("unshare"), "noexec mounts need a Linux mount namespace")
     def test_browser_launcher_runs_when_tmp_is_mounted_noexec(self):
         # Container engines mount /tmp noexec; the login BROWSER launcher must

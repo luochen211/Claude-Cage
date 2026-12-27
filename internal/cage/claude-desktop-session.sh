@@ -5,9 +5,13 @@ set -euo pipefail
 if [ "${1:-}" != --session ]; then
   ready_socket=$NOTIFY_SOCKET
   unset NOTIFY_SOCKET
-  exec dbus-run-session -- "$0" --session "$ready_socket"
+  observe_identity=${DESKTOP_IDENTITY_OBSERVE:-1}
+  unset DESKTOP_IDENTITY_OBSERVE
+  exec dbus-run-session -- "$0" --session "$ready_socket" "$observe_identity"
 fi
 ready_socket=$2
+observe_identity=${3:-${DESKTOP_IDENTITY_OBSERVE:-1}}
+unset DESKTOP_IDENTITY_OBSERVE
 set --
 # The application receives its own runtime directory, not the unit's.
 unset RUNTIME_DIRECTORY LOG_NAMESPACE
@@ -137,6 +141,7 @@ export GTK_USE_PORTAL=1
 # the renderer confirms the login. Keep the filtered stream in the unit's
 # private, ephemeral runtime directory; no callback or cookie is inspected.
 history_args=()
+subject=
 if [[ -s "$XDG_RUNTIME_DIR/account-scope" ]]; then
   read -r _ _ code subject _ < "$XDG_RUNTIME_DIR/account-scope"
   if [[ $code =~ ^[a-f0-9]{24}$ ]]; then
@@ -159,13 +164,28 @@ lang_args=()
 if [[ "$browser_lang" =~ ^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$ ]]; then
   lang_args=("--lang=${browser_lang}")
 fi
+observe_desktop=1
+if [[ $observe_identity == 0 && $subject =~ ^[a-f0-9]{64}$ ]]; then
+  identity_marker="$HOME/.local/state/desktop-identities/$subject"
+  if [[ -f "$identity_marker" && ! -L "$identity_marker" && -s "$identity_marker" ]]; then
+    observe_desktop=0
+  fi
+fi
 # With nounset on Bash before 4.4, expand optional arrays only when populated.
-# Desktop searches each message. A leading wildcard repeatedly scans large screenshots.
-DESKTOP_LOG_LEVEL=debug CLAUDE_ENABLE_LOGGING=1 DEBUG='current-account' \
+if [ "$observe_desktop" -eq 1 ]; then
+  # Desktop searches each message. A leading wildcard repeatedly scans large screenshots.
+  DESKTOP_LOG_LEVEL=debug CLAUDE_ENABLE_LOGGING=1 DEBUG='current-account' \
+    /usr/local/libexec/input-session /usr/bin/python3 -I /usr/local/bin/client_runtime.py claude-desktop \
+    ${scale_args[@]+"${scale_args[@]}"} ${lang_args[@]+"${lang_args[@]}"} \
+    --password-store=gnome-libsecret --xdg-portal-required-version=3 \
+    > >(/usr/bin/python3 -I /usr/local/lib/desktop-identity.py "$XDG_RUNTIME_DIR/account.json" ${history_args[@]+"${history_args[@]}"}) &
+else
+  unset DESKTOP_LOG_LEVEL CLAUDE_ENABLE_LOGGING
+  if [[ ${DEBUG:-} == current-account ]]; then unset DEBUG; fi
   /usr/local/libexec/input-session /usr/bin/python3 -I /usr/local/bin/client_runtime.py claude-desktop \
-  ${scale_args[@]+"${scale_args[@]}"} ${lang_args[@]+"${lang_args[@]}"} \
-  --password-store=gnome-libsecret --xdg-portal-required-version=3 \
-  > >(/usr/bin/python3 -I /usr/local/lib/desktop-identity.py "$XDG_RUNTIME_DIR/account.json" ${history_args[@]+"${history_args[@]}"}) &
+    ${scale_args[@]+"${scale_args[@]}"} ${lang_args[@]+"${lang_args[@]}"} \
+    --password-store=gnome-libsecret --xdg-portal-required-version=3 &
+fi
 app_pid=$!
 printf '%s\n' "$app_pid" > "$XDG_RUNTIME_DIR/app-pid"
 # The service becomes ready only after the application has opened a window,

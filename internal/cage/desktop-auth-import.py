@@ -79,12 +79,19 @@ def store_cookies(command, cookies):
     incoming, writer = os.pipe()
     reader, outgoing = os.pipe()
     def child_files():
-        os.dup2(incoming, 3, inheritable=True)
-        os.dup2(outgoing, 4, inheritable=True)
+        if incoming != 3:
+            os.dup2(incoming, 3, inheritable=True)
+        os.set_inheritable(3, True)
+        if outgoing != 4:
+            os.dup2(outgoing, 4, inheritable=True)
+        os.set_inheritable(4, True)
         os.closerange(5, 65536)
     process = None
     try:
-        process = subprocess.Popen([*command, '--remote-debugging-pipe'], close_fds=False,
+        # Cookie import never needs Desktop identity-observation debug logging.
+        env = {key: value for key, value in os.environ.items()
+               if key.upper() not in ('DESKTOP_LOG_LEVEL', 'CLAUDE_ENABLE_LOGGING', 'DEBUG')}
+        process = subprocess.Popen([*command, '--remote-debugging-pipe'], env=env, close_fds=False,
                                    preexec_fn=child_files)
         os.close(incoming)
         incoming = None

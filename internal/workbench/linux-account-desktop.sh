@@ -7,6 +7,8 @@ code=$2
 scope=$3
 profile=${4:-legacy}
 action=${5:-start}
+observe=${6:-1}
+subject=${7:-}
 if [[ $id == default && $action == restore-default ]]; then
   # Archive only the original Electron profile. Account-specific Desktop
   # homes, Claude Code data and the user's keyrings are separate.
@@ -163,7 +165,9 @@ base=$1
 code=$2
 profile=${3:-legacy}
 action=${4:-start}
-desktop_lang=${5:-}
+observe=${5:-1}
+subject=${6:-}
+desktop_lang=${7:-}
 prepare_display() {
 if [[ $code == default ]]; then
   config="$base/code"
@@ -359,7 +363,7 @@ cd "$HOME"
 if [[ $stage == --session ]]; then
   prepare_display
   if [[ -x /usr/local/libexec/input-session ]]; then
-    exec /usr/local/libexec/input-session /bin/bash "$0" --apps "$notify" "$base" "$code" "$profile" "$action" "$desktop_lang"
+    exec /usr/local/libexec/input-session /bin/bash "$0" --apps "$notify" "$base" "$code" "$profile" "$action" "$observe" "$subject" "$desktop_lang"
   fi
 fi
 app=
@@ -415,8 +419,21 @@ else
   if [[ -s "$base/authorization.json" ]]; then
     import_runtime=(/usr/bin/python3 -I /usr/local/lib/desktop-auth-import.py "$base")
   fi
-  # Desktop searches each message. A leading wildcard repeatedly scans large screenshots.
-  DESKTOP_LOG_LEVEL=debug CLAUDE_ENABLE_LOGGING=1 DEBUG='current-account' ${import_runtime[@]+"${import_runtime[@]}"} ${client_runtime[@]+"${client_runtime[@]}"} claude-desktop "--user-data-dir=$base/data" ${lang_args[@]+"${lang_args[@]}"} --password-store=gnome-libsecret --xdg-portal-required-version=3 > >(/usr/bin/python3 -I /usr/local/lib/desktop-identity.py "$XDG_RUNTIME_DIR/account.json") &
+  observe_desktop=1
+  if [[ $observe == 0 && $subject =~ ^[a-f0-9]{64}$ && ${#import_runtime[@]} -eq 0 ]]; then
+    identity_marker="$HOME/.local/state/desktop-identities/$subject"
+    if [[ -f "$identity_marker" && ! -L "$identity_marker" && -s "$identity_marker" ]]; then
+      observe_desktop=0
+    fi
+  fi
+  if [[ $observe_desktop == 1 ]]; then
+    # Desktop searches each message. A leading wildcard repeatedly scans large screenshots.
+    DESKTOP_LOG_LEVEL=debug CLAUDE_ENABLE_LOGGING=1 DEBUG='current-account' ${import_runtime[@]+"${import_runtime[@]}"} ${client_runtime[@]+"${client_runtime[@]}"} claude-desktop "--user-data-dir=$base/data" ${lang_args[@]+"${lang_args[@]}"} --password-store=gnome-libsecret --xdg-portal-required-version=3 > >(/usr/bin/python3 -I /usr/local/lib/desktop-identity.py "$XDG_RUNTIME_DIR/account.json") &
+  else
+    unset DESKTOP_LOG_LEVEL CLAUDE_ENABLE_LOGGING
+    if [[ ${DEBUG:-} == current-account ]]; then unset DEBUG; fi
+    ${import_runtime[@]+"${import_runtime[@]}"} ${client_runtime[@]+"${client_runtime[@]}"} claude-desktop "--user-data-dir=$base/data" ${lang_args[@]+"${lang_args[@]}"} --password-store=gnome-libsecret --xdg-portal-required-version=3 &
+  fi
   app=$!
   if [[ ${#import_runtime[@]} -gt 0 ]]; then
     # The temporary import window must not make the normal app look ready.
@@ -443,5 +460,5 @@ desktop_start "$runtime" "$unit.service" sudo systemd-run --quiet --collect --un
   --property=NotifyAccess=all --property="TimeoutStartSec=$start_timeout" --property=TimeoutStopSec=8 \
   --property="ExecStop=/bin/bash /usr/local/lib/desktop-finish.sh $runtime $unit.service" \
   --property=KillMode=control-group --property=PrivateTmp=yes ${props[@]+"${props[@]}"} \
-  /bin/bash "$program" "$base" "$code" "$profile" "$action"
+  /bin/bash "$program" "$base" "$code" "$profile" "$action" "${observe:-1}" "${subject:-}"
 launch_pending=

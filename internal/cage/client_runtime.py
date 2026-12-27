@@ -22,7 +22,11 @@ _KEYS = ("CAGE_CLI_STATE_ROOT", "CAGE_CLI_ACCOUNT_ROOT", "CAGE_CLI_SHARED_ROOT",
 # Variables the workbench sets for its own helpers. They describe the
 # controller, not the program being started, and are never passed on.
 CONTROLLER_VARIABLES = frozenset((*_KEYS, "ACCOUNT_PROFILE_ID", "LOGIN_ID", "LOGIN_CONNECTION",
-                                  "WORKBENCH_TERMINAL", "TERMINAL_COMMAND"))
+                                  "WORKBENCH_TERMINAL", "TERMINAL_COMMAND", "DESKTOP_IDENTITY_OBSERVE"))
+# Debug logging flags Cage uses only while observing Claude Desktop's native
+# login state. Strip them from child processes (CLI, hooks, MCP servers).
+DESKTOP_DEBUG_VARIABLES = frozenset(("DESKTOP_LOG_LEVEL", "CLAUDE_ENABLE_LOGGING"))
+DESKTOP_DEBUG_FILTERS = frozenset(("current-account", "*current-account*"))
 
 _context = {**os.environ, **globals().get("_controller_context", {})}
 _remote_windows = os.name == "nt" and _context.get("CAGE_REMOTE_APP_CONTAINER") == "1"
@@ -286,9 +290,27 @@ def command_text(script, args=()):
     return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
 
 
-def environment(values):
+def _strip_desktop_debug(env):
+    for key in list(env):
+        upper = key.upper()
+        if upper in DESKTOP_DEBUG_VARIABLES:
+            del env[key]
+        elif upper == "DEBUG":
+            parts = [part.strip() for part in env[key].split(",") if part.strip()]
+            if any(part in DESKTOP_DEBUG_FILTERS for part in parts):
+                remaining = [part for part in parts if part not in DESKTOP_DEBUG_FILTERS]
+                if remaining:
+                    env[key] = ",".join(remaining)
+                else:
+                    del env[key]
+    return env
+
+
+def environment(values, *, keep_desktop_debug=False):
     clean = {key: value for key, value in values.items()
              if key.upper() not in CONTROLLER_VARIABLES and not key.upper().startswith(("CAGE_", "CLAUDE_CAGE_"))}
+    if not keep_desktop_debug:
+        _strip_desktop_debug(clean)
     if "PATH" in clean:
         clean["PATH"] = os.pathsep.join(path(entry) if entry else entry for entry in clean["PATH"].split(os.pathsep))
     for key in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_GIT_BASH_PATH", "XDG_RUNTIME_DIR", "XAUTHORITY"):
@@ -374,4 +396,5 @@ class CodexMailbox:
 
 
 if __name__ == "__main__":
-    os.execvpe(sys.argv[1], sys.argv[1:], environment(os.environ))
+    keep_desktop_debug = Path(sys.argv[1]).name == "claude-desktop"
+    os.execvpe(sys.argv[1], sys.argv[1:], environment(os.environ, keep_desktop_debug=keep_desktop_debug))

@@ -856,6 +856,23 @@ func (s *Server) desktopCatalog(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, map[string]any{"supported": supported, "accounts": accounts, "instances": instances, "redirects": list.DesktopRedirects, "default_removed": list.DefaultDesktopRemoved})
 }
 
+// needsDesktopIdentityObservation reports whether a Desktop launch still needs
+// live identity discovery via Desktop debug logging and desktop-identity.py.
+// Ready bound accounts without a pending Rebind history import launch cleanly
+// unless the guest is still missing its local identity marker.
+func needsDesktopIdentityObservation(owner *claudeAccount) bool {
+	if owner == nil || strings.TrimSpace(owner.Email) == "" {
+		return true
+	}
+	if owner.DesktopStatus != "ready" {
+		return true
+	}
+	if owner.Rebind != nil && owner.Rebind.Desktop != nil {
+		return true
+	}
+	return false
+}
+
 // The legacy window retains its original HOME, keyring and Desktop data. Add
 // the assigned network to that same service when it is next launched.
 func (s *Server) defaultDesktopScope(ctx context.Context) (string, error) {
@@ -883,7 +900,11 @@ func (s *Server) defaultDesktopScope(ctx context.Context) (string, error) {
 		return "sudo rm -f -- " + override + " " + marker + "\n", nil
 	}
 	mode := "shared"
-	config := "[Service]\nBindReadOnlyPaths=" + marker + ":/run/desktop-session/account-scope\n"
+	observe := "0"
+	if needsDesktopIdentityObservation(account) {
+		observe = "1"
+	}
+	config := "[Service]\nBindReadOnlyPaths=" + marker + ":/run/desktop-session/account-scope\nEnvironment=DESKTOP_IDENTITY_OBSERVE=" + observe + "\n"
 	subject := claudeIdentityHash(account.Email, account.Organization)
 	scope := account.ID + " " + mode + " " + account.guestID() + " " + subject
 	// Email login can start entirely inside Desktop. Its browser may have

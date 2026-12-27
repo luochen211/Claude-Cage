@@ -313,6 +313,13 @@ on_display() {
 	return displayResizeScript(run, prelude, "", enter, wid, hei, scale)
 }
 
+func accountDesktopObservationArgs(account claudeAccount, action string) (observe, subject string) {
+	if action != "start" || needsDesktopIdentityObservation(&account) {
+		return "1", ""
+	}
+	return "0", claudeIdentityHash(account.Email, account.Organization)
+}
+
 func (s *Server) changeAccountDesktop(parent context.Context, instance string, account claudeAccount, action string) error {
 	if s.desktopAction != nil {
 		return s.desktopAction(parent, instance, account, action)
@@ -377,7 +384,9 @@ mv -f "$dir/browser.json.new" "$dir/browser.json"
 	if account.BrowserProfile || action == "start" && validClaudeID(instance) {
 		profile = "persistent"
 	}
-	command := fmt.Sprintf("exec /bin/bash -c %s -- %s %s %s %s %s", shellescape.Quote(linuxAccountDesktop), instance, code, scope, profile, action)
+	observe, subject := accountDesktopObservationArgs(account, action)
+	command := fmt.Sprintf("exec /bin/bash -c %s -- %s %s %s %s %s %s %s",
+		shellescape.Quote(linuxAccountDesktop), instance, code, scope, profile, action, observe, shellescape.Quote(subject))
 	cmd := s.link().sshProgram(ctx, sshExecutable(), "-oLogLevel=ERROR", false, "-T", s.sshTarget(), "--", command)
 	cmd.Stdin = bytes.NewReader(key)
 	output, err := cmd.CombinedOutput()
