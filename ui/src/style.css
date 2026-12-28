@@ -706,6 +706,12 @@ button.large {
 .xterm .xterm-viewport {
   background: transparent !important;
 }
+.terminal-host .xterm .composition-view {
+  background: var(--terminal-bg, var(--paper));
+  color: var(--terminal-fg, var(--ink));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .terminal-note {
   position: absolute;
   right: 20px;

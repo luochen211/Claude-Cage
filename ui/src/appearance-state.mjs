@@ -154,6 +154,8 @@ export function themeVariables(theme, variant) {
   // Shared components also use these aliases.
   variables["--border"] = variables["--line"];
   variables["--surface"] = variables["--paper"];
+  variables["--terminal-bg"] = theme.terminal?.background || surface;
+  variables["--terminal-fg"] = theme.terminal?.foreground || ink;
   return variables;
 }
 export function terminalTheme(theme, variant) {

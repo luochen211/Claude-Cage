@@ -189,6 +189,33 @@ for (const platform of ["Linux x86_64", "MacIntel", "Win32"]) {
     await page.keyboard.press("t");
     await page.keyboard.press("Enter");
     await page.locator(".xterm-rows").getByText(/INPUT_DONE/).waitFor();
+    const preeditStyle = await textarea.evaluate(async el => {
+      el.dispatchEvent(new CompositionEvent("compositionstart", { data: "", bubbles: true, composed: true }));
+      el.dispatchEvent(new CompositionEvent("compositionupdate", { data: "w s m", bubbles: true, composed: true }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const view = document.querySelector(".terminal-host .xterm .composition-view");
+      const probe = document.createElement("span");
+      probe.style.backgroundColor = "var(--terminal-bg, var(--paper))";
+      probe.style.color = "var(--terminal-fg, var(--ink))";
+      document.body.appendChild(probe);
+      const expected = {
+        backgroundColor: getComputedStyle(probe).backgroundColor,
+        color: getComputedStyle(probe).color,
+      };
+      probe.remove();
+      const actual = view ? {
+        active: view.classList.contains("active"),
+        backgroundColor: getComputedStyle(view).backgroundColor,
+        color: getComputedStyle(view).color,
+        textDecorationLine: getComputedStyle(view).textDecorationLine,
+      } : null;
+      el.dispatchEvent(new CompositionEvent("compositionend", { data: "", bubbles: true, composed: true }));
+      return { expected, actual };
+    });
+    assert.ok(preeditStyle.actual?.active, `${platform}: composition view should be active during preedit`);
+    assert.equal(preeditStyle.actual.backgroundColor, preeditStyle.expected.backgroundColor, `${platform}: preedit background should match terminal theme`);
+    assert.equal(preeditStyle.actual.color, preeditStyle.expected.color, `${platform}: preedit foreground should match terminal theme`);
+    assert.equal(preeditStyle.actual.textDecorationLine, "underline", `${platform}: preedit should use underline instead of inverted block`);
     const direct = platform.startsWith("Linux") ? "你好 世界世界" : "";
     assert.equal(inputs.join(""), "（）？gi" + direct + "中文拼音测试长词\r速打\r连打，第一第二\r回删\x7ft\r", platform);
     assert.deepEqual(errors, []);
