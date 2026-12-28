@@ -284,7 +284,33 @@ COMMAND_RECORD_TAGS = (
     "local-command-stderr",
     "local-command-caveat",
 )
-SUMMARY_CACHE_VERSION = 4
+SUMMARY_CACHE_VERSION = 5
+PASTED_OPEN_RE = re.compile(r'<pasted_content\s+id="([^"]+)"[^>]*>')
+PASTED_BARE_CLOSE_RE = re.compile(r"</pasted_content\s*>")
+
+
+def strip_pasted_content(text):
+    out, pos, pasted, found = [], 0, "", False
+    while match := PASTED_OPEN_RE.search(text, pos):
+        pid = match.group(1)
+        close = (
+            re.compile(rf'</pasted_content\s+id="{re.escape(pid)}"\s*>').search(text, match.end())
+            or PASTED_BARE_CLOSE_RE.search(text, match.end())
+        )
+        if not close:
+            out.append(text[pos:match.end()])
+            pos = match.end()
+            continue
+        out.append(text[pos:match.start()])
+        out.append(" ")
+        if not pasted:
+            pasted = text[match.end():close.start()].strip()
+        pos = close.end()
+        found = True
+    if not found:
+        return text, None
+    out.append(text[pos:])
+    return "".join(out), pasted
 
 
 def is_command_record(text):
@@ -325,12 +351,11 @@ def auto_title_from_row(row):
         return ""
     else:
         candidate = text
-    # Prefer the request following a pasted block. For paste-only messages,
-    # show the text itself. Leave the stored prompt and custom titles intact.
-    pasted = None
-    while match := re.match(r'\s*<pasted_content\s+id="[^"]+"[^>]*>(.*?)</pasted_content>', candidate, re.DOTALL):
-        pasted = pasted or match.group(1).strip()
-        candidate = candidate[match.end():]
+    # Prefer the user's request around any pasted blocks (whether Claude Code
+    # writes </pasted_content id="..."> or bare </pasted_content>, at the start
+    # or mid-prompt). For paste-only messages, show the pasted text itself.
+    # Leave the stored prompt and custom titles intact.
+    candidate, pasted = strip_pasted_content(candidate)
     if pasted is not None:
         candidate = " ".join((candidate.strip() or pasted).split())
     return candidate[:40] if candidate.strip() else ""

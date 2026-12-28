@@ -1057,6 +1057,18 @@ class ChannelTests(unittest.TestCase):
             ("paste-only", [
                 {"type": "user", "message": {"content": '<pasted_content id="2">\n第一行\n第二行\n</pasted_content>'}},
             ], "第一行 第二行"),
+            ("pasted-id-close-with-request", [
+                {"type": "user", "message": {"content": '\n\n<pasted_content id="fcb7">\n摄影师 海鸥: @...\n</pasted_content id="fcb7">\n\n帮我回一下'}},
+            ], "帮我回一下"),
+            ("paste-only-id-close", [
+                {"type": "user", "message": {"content": '\n\n<pasted_content id="fcb7">\n摄影师 海鸥: @...\n</pasted_content id="fcb7">\n'}},
+            ], "摄影师 海鸥: @..."),
+            ("pasted-mid-prompt-id-close", [
+                {"type": "user", "message": {"content": 'hello <pasted_content id="89a9">\n大段粘贴内容\n</pasted_content id="89a9">\n你为什么现在才说'}},
+            ], "hello 你为什么现在才说"),
+            ("pasted-body-containing-bare-close", [
+                {"type": "user", "message": {"content": '<pasted_content id="727f">literal </pasted_content> inside</pasted_content id="727f">\n请修复'}},
+            ], "请修复"),
             ("model-only-tag", [
                 {"type": "user", "message": {"content": "<command-name>/model</command-name>"}},
                 {"type": "user", "message": {"content": "Review the demo project"}},
@@ -1113,20 +1125,31 @@ class ChannelTests(unittest.TestCase):
                     finally:
                         path.unlink(missing_ok=True)
 
-        # Legacy v1 summary cache entries (3-element list) must be recomputed once.
+        # Legacy v1/v4 summary cache entries must be recomputed once.
         legacy_session = str(uuid.uuid4())
         path = self.history(legacy_session, self.project, [
             {"type": "user", "message": {"content": "<command-name>/clear</command-name>"}},
             {"type": "user", "message": {"content": "Real prompt after clear"}},
         ])
+        v4_pasted_session = str(uuid.uuid4())
+        v4_path = self.history(v4_pasted_session, self.project, [
+            {"type": "user", "message": {"content": 'hello <pasted_content id="89a9">body</pasted_content id="89a9"> 你为什么现'}},
+        ])
         summary_path = channel.cache_path("summaries", str(config))
-        channel.save(summary_path, {str(path): [channel.stamp(path.lstat()), self.project, "<command-name>/clear</command-name>"]})
+        channel.save(summary_path, {
+            str(path): [channel.stamp(path.lstat()), self.project, "<command-name>/clear</command-name>"],
+            str(v4_path): [channel.stamp(v4_path.lstat()), self.project, 'hello <pasted_content id="89a9"> 你为什么现', 4],
+        })
         with patch.object(channel, "running_sessions", return_value=[]):
             with patch.object(channel, "history_summary", wraps=channel.history_summary) as summary:
-                self.assertEqual(channel.discover(request)[0]["title"], "Real prompt after clear")
-                self.assertEqual(summary.call_count, 1, "legacy cached command title was not refreshed")
-                self.assertEqual(channel.discover(request)[0]["title"], "Real prompt after clear")
-                self.assertEqual(summary.call_count, 1, "refreshed versioned summary cache was not reused")
+                titles = {item["cli_id"]: item["title"] for item in channel.discover(request)}
+                self.assertEqual(titles[legacy_session], "Real prompt after clear")
+                self.assertEqual(titles[v4_pasted_session], "hello 你为什么现")
+                self.assertEqual(summary.call_count, 2, "legacy and v4 cached titles were not refreshed")
+                titles_again = {item["cli_id"]: item["title"] for item in channel.discover(request)}
+                self.assertEqual(titles_again[legacy_session], "Real prompt after clear")
+                self.assertEqual(titles_again[v4_pasted_session], "hello 你为什么现")
+                self.assertEqual(summary.call_count, 2, "refreshed versioned summary cache was not reused")
 
     def test_purge_removes_only_target_transcripts_and_retries(self):
         target = self.history(self.session, self.project, [{"type":"user", "message":{"content":"delete this"}}])
